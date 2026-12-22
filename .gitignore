@@ -1,0 +1,13 @@
+# 个人日记数据与本机配置（完全独立，绝不混入程序仓库）
+records/
+config.json
+
+# WebView2 与浏览器本地运行缓存
+.webview2-data/
+.app-window-profile/
+
+# 临时文件与系统元数据
+*.tmp
+Thumbs.db
+.DS_Store
+desktop.ini

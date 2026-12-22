@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DailyLog · 随手记</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Sidebar Backdrop for narrow screens -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+    <!-- Collapsible Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="历史与筛选">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">DailyLog</span>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn" title="收起侧边栏" aria-label="收起侧边栏">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-search">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="globalSearchInput" type="search" placeholder="搜索全部记录或 #标签…" autocomplete="off">
+      </div>
+
+      <div class="sidebar-scroll">
+        <section class="sidebar-section" id="tagsSection">
+          <div class="sidebar-section-title">
+            <span>标签</span>
+            <button id="clearTagFilterBtn" class="text-btn hidden">清除筛选</button>
+          </div>
+          <div id="sidebarTags" class="tag-cloud"></div>
+        </section>
+
+        <section class="sidebar-section">
+          <div class="sidebar-section-title">
+            <span>历史日期</span>
+            <span id="totalDaysBadge" class="muted-count"></span>
+          </div>
+          <div id="dateList" class="date-list"></div>
+        </section>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="openFolderBtn" class="folder-btn" title="在资源管理器中打开 records 文件夹">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          <span id="recordsPathLabel">E:\DailyLog\records</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="toggleSidebarBtn" class="icon-btn" title="展开/收起侧边栏 (Ctrl+B)" aria-label="展开或收起侧边栏">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+
+          <div class="date-nav">
+            <button id="prevDayBtn" class="icon-btn icon-btn-sm" title="前一天" aria-label="前一天">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+            <button id="dateTitleBtn" class="date-title-btn" title="点击选择任意日期">
+              <span id="dateTitleText">今天</span>
+              <span id="dateSubText" class="date-sub"></span>
+            </button>
+            <input id="hiddenDatePicker" type="date" class="sr-date-input" aria-label="选择日期">
+            <button id="nextDayBtn" class="icon-btn icon-btn-sm" title="后一天" aria-label="后一天">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+            <button id="backToTodayBtn" class="pill-btn hidden">回今天</button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button id="syncBtn" class="icon-btn sync-btn" title="GitHub 云同步" aria-label="GitHub 云同步">
+            <svg id="syncIconCloud" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            <svg id="syncIconSpin" class="hidden spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+            <span id="syncDot" class="sync-dot hidden"></span>
+          </button>
+
+          <div class="ai-copy-group">
+            <button id="quickCopyAiBtn" class="primary-btn" title="一键复制当前日期记录 + AI 总结提示词">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <span>复制给 AI</span>
+            </button>
+            <button id="openExportModalBtn" class="primary-btn-split" title="多日导出 / 切换纯 Markdown / 编辑提示词" aria-label="更多导出选项">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </div>
+
+          <button id="themeToggleBtn" class="icon-btn" title="切换浅色/深色主题" aria-label="切换主题">
+            <svg id="themeIconSun" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <svg id="themeIconMoon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          </button>
+
+          <div class="menu-wrapper">
+            <button id="moreMenuBtn" class="icon-btn" title="更多操作" aria-label="更多操作">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+            </button>
+            <div id="moreMenuDropdown" class="dropdown-menu hidden">
+              <button id="menuSyncSettingsBtn" class="dropdown-item">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                <span>GitHub 同步设置</span>
+              </button>
+              <button id="menuRefreshBtn" class="dropdown-item">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                <span>重新读取本地文件</span>
+              </button>
+              <button id="menuOpenFolderBtn" class="dropdown-item">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                <span>打开 records 文件夹</span>
+              </button>
+              <div class="dropdown-divider"></div>
+              <button id="menuShutdownBtn" class="dropdown-item dropdown-item-danger">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" x2="12" y1="2" y2="12"/></svg>
+                <span>彻底关闭后台服务</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Day meta strip / Search banner -->
+      <div id="subBanner" class="sub-banner"></div>
+
+      <!-- Timeline / Search results area -->
+      <main id="timelineContainer" class="timeline-container">
+        <div id="timelineContent" class="timeline-content"></div>
+      </main>
+
+      <!-- Bottom Composer -->
+      <footer id="composerArea" class="composer-area">
+        <div class="composer-inner">
+          <div id="quickTagsBar" class="quick-tags-bar"></div>
+          <div class="composer-box">
+            <div class="composer-input-row">
+              <textarea
+                id="entryInput"
+                rows="1"
+                placeholder="此刻做了什么？回车即记，Shift+Enter 换行，可加 #标签…"
+                aria-label="输入今日记录"
+              ></textarea>
+              <button id="submitEntryBtn" class="send-btn" title="记录 (Enter)" aria-label="发送记录">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+              </button>
+            </div>
+            <div class="composer-meta-row">
+              <div class="time-chip-wrap">
+                <button id="timeModeBtn" class="time-chip" type="button" title="点击可手动指定时间（用于补记）">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                  <span id="timeModeLabel">自动 00:00</span>
+                </button>
+                <div id="customTimeWrap" class="custom-time-wrap hidden">
+                  <input id="customTimeInput" type="time" class="custom-time-input" aria-label="自定义时间">
+                  <button id="resetTimeBtn" class="text-btn" type="button" title="恢复自动当前时间">恢复自动</button>
+                </div>
+              </div>
+              <span class="composer-hint">Enter 记录 · Shift+Enter 换行</span>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Export & AI Summary Modal -->
+  <div id="exportModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="exportModalTitle">导出与 AI 总结</h2>
+        <button id="closeExportModalBtn" class="icon-btn" aria-label="关闭弹窗">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label">选择时间范围</label>
+          <div class="range-presets">
+            <button type="button" class="chip-btn" data-range="today">今天</button>
+            <button type="button" class="chip-btn" data-range="current">当前日期</button>
+            <button type="button" class="chip-btn" data-range="last7">近 7 天</button>
+            <button type="button" class="chip-btn" data-range="month">本月</button>
+          </div>
+          <div class="date-range-inputs">
+            <input id="exportFromInput" type="date" aria-label="开始日期">
+            <span class="range-sep">至</span>
+            <input id="exportToInput" type="date" aria-label="结束日期">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">复制格式</label>
+          <div class="segmented-control">
+            <button type="button" class="seg-btn active" data-mode="ai">附带 AI 总结提示词</button>
+            <button type="button" class="seg-btn" data-mode="raw">纯 Markdown 原文</button>
+          </div>
+        </div>
+
+        <details class="prompt-details">
+          <summary>自定义 AI 总结提示词模板</summary>
+          <div class="prompt-editor-box">
+            <textarea id="aiPromptTextarea" rows="5" placeholder="使用 {{records}} 表示插入记录的位置"></textarea>
+            <div class="prompt-editor-actions">
+              <span class="muted-hint">保留 <code>{{records}}</code> 作为记录占位符</span>
+              <button id="savePromptBtn" type="button" class="secondary-btn">保存模板</button>
+            </div>
+          </div>
+        </details>
+
+        <div class="form-group">
+          <div class="preview-header">
+            <label class="form-label">内容预览</label>
+            <span id="exportStatsText" class="muted-count"></span>
+          </div>
+          <textarea id="exportPreview" class="export-preview" rows="8" readonly></textarea>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="cancelExportBtn" type="button" class="secondary-btn">取消</button>
+        <button id="confirmCopyExportBtn" type="button" class="primary-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span>复制到剪贴板</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GitHub Sync Modal -->
+  <div id="syncModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="syncModalTitle">GitHub 云同步</h2>
+        <button id="closeSyncModalBtn" class="icon-btn" aria-label="关闭弹窗">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div id="syncStatusCard" class="sync-status-card">
+          <div class="sync-status-row">
+            <span id="syncStatusBadge" class="status-badge">尚未配置</span>
+            <span id="syncLastTime" class="muted-count"></span>
+          </div>
+          <div id="syncStatusMsg" class="sync-status-msg">仅同步 <code>records/</code> 下的纯文本 Markdown 日记，支持多端无损自动合并。</div>
+        </div>
+
+        <div id="syncGuideBox" class="sync-guide-box">
+          <div class="sync-guide-title">3 步快速开启跨设备同步</div>
+          <ol class="sync-guide-list">
+            <li>在 GitHub 新建一个 <strong>Private（私有）</strong> 仓库（如 <code>dailylog-records</code>）</li>
+            <li>复制仓库的 <strong>HTTPS 地址</strong> 粘贴到下方输入框</li>
+            <li>点击「连接并立即同步」（首次会自动弹出 GitHub 官方授权登录）</li>
+          </ol>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="syncRemoteInput">GitHub 私有仓库地址</label>
+          <input id="syncRemoteInput" type="text" class="text-input" placeholder="https://github.com/你的用户名/dailylog-records.git" autocomplete="off">
+        </div>
+
+        <div class="sync-toggles">
+          <label class="toggle-row">
+            <input id="syncAutoStartChk" type="checkbox" checked>
+            <span>启动 DailyLog 时自动从 GitHub 拉取最新记录</span>
+          </label>
+          <label class="toggle-row">
+            <input id="syncAutoChangeChk" type="checkbox">
+            <span>新增或修改记录后自动同步（20 秒防抖）</span>
+          </label>
+        </div>
+
+        <div id="syncErrorBox" class="sync-error-box hidden"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button id="cancelSyncBtn" type="button" class="secondary-btn">关闭</button>
+        <button id="saveAndSyncBtn" type="button" class="primary-btn">连接并立即同步</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shutdown Overlay -->
+  <div id="shutdownOverlay" class="shutdown-overlay hidden">
+    <div class="shutdown-card">
+      <div class="shutdown-icon">✓</div>
+      <h2>后台服务已安全关闭</h2>
+      <p>所有记录都已实时保存在 <code>E:\DailyLog\records</code>，你现在可以直接关闭此窗口。</p>
+      <p class="shutdown-sub">下次使用时，双击桌面 <strong>DailyLog</strong> 快捷方式即可秒开。</p>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
