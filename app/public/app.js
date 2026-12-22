@@ -18,7 +18,11 @@
     exportMode: 'ai',
     isComposing: false,
     syncStatus: null,
-    syncBusy: false
+    syncBusy: false,
+    activeView: 'timeline', // 'timeline' | 'followups' | 'summary'
+    followups: null,
+    summary: null,
+    activeWeeklyFile: ''
   };
 
   // DOM refs
@@ -74,6 +78,11 @@
   const saveAndSyncBtn = $('saveAndSyncBtn');
 
   const subBanner = $('subBanner');
+  const tabTimelineBtn = $('tabTimelineBtn');
+  const tabFollowupsBtn = $('tabFollowupsBtn');
+  const tabSummaryBtn = $('tabSummaryBtn');
+  const followupCountBadge = $('followupCountBadge');
+  const summaryReadyDot = $('summaryReadyDot');
   const timelineContainer = $('timelineContainer');
   const timelineContent = $('timelineContent');
   const composerArea = $('composerArea');
@@ -337,6 +346,11 @@
       return;
     }
 
+    if (state.activeView !== 'timeline') {
+      subBanner.innerHTML = '';
+      return;
+    }
+
     const entries = (state.day && state.day.entries) || [];
     if (!entries.length) {
       subBanner.innerHTML = '';
@@ -358,11 +372,22 @@
   }
 
   function renderTimeline() {
+    renderViewTabs();
     renderSubBanner();
-    composerArea.classList.toggle('hidden', state.searchMode);
+    composerArea.classList.toggle('hidden', state.searchMode || state.activeView !== 'timeline');
 
     if (state.searchMode) {
       renderSearchResults();
+      return;
+    }
+
+    if (state.activeView === 'followups') {
+      renderFollowupsView();
+      return;
+    }
+
+    if (state.activeView === 'summary') {
+      renderSummaryView();
       return;
     }
 
@@ -457,6 +482,349 @@
     }
   }
 
+  function renderViewTabs() {
+    [tabTimelineBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
+      if (!btn) return;
+      btn.classList.toggle('active', !state.searchMode && btn.dataset.view === state.activeView);
+    });
+
+    const activeCount = state.followups
+      ? state.followups.active.length
+      : (state.overview ? state.overview.activeFollowupCount || 0 : 0);
+    const staleCount = state.followups
+      ? state.followups.active.filter(i => i.staleDays >= 3).length
+      : (state.overview ? state.overview.staleFollowupCount || 0 : 0);
+
+    followupCountBadge.textContent = String(activeCount);
+    followupCountBadge.classList.toggle('hidden', activeCount === 0);
+    followupCountBadge.classList.toggle('stale', staleCount > 0);
+
+    const summaryDates = (state.overview && state.overview.summaryDates) || [];
+    const hasCurrentSummary = summaryDates.includes(state.currentDate);
+    summaryReadyDot.classList.toggle('hidden', !hasCurrentSummary);
+  }
+
+  function renderInlineMarkdown(escapedLine) {
+    let html = escapedLine;
+    // Inline code
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+    // Bold
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    // Markdown links [text](url)
+    html = html.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a class="inline-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+    return html;
+  }
+
+  function renderMarkdownSafe(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+
+    const closeLists = () => {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (inOl) { out.push('</ol>'); inOl = false; }
+    };
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        closeLists();
+        continue;
+      }
+
+      if (/^---+$/.test(trimmed)) {
+        closeLists();
+        out.push('<hr>');
+        continue;
+      }
+
+      const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+      if (hMatch) {
+        closeLists();
+        const level = hMatch[1].length;
+        out.push(`<h${level}>${renderInlineMarkdown(escapeHtml(hMatch[2]))}</h${level}>`);
+        continue;
+      }
+
+      if (trimmed.startsWith('> ')) {
+        closeLists();
+        out.push(`<blockquote>${renderInlineMarkdown(escapeHtml(trimmed.slice(2)))}</blockquote>`);
+        continue;
+      }
+
+      const chkMatch = /^[-*]\s+\[([ xX])\]\s+(.+)$/.exec(trimmed);
+      if (chkMatch) {
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        const checked = chkMatch[1].toLowerCase() === 'x' ? '☑ ' : '☐ ';
+        out.push(`<li>${checked}${renderInlineMarkdown(escapeHtml(chkMatch[2]))}</li>`);
+        continue;
+      }
+
+      const ulMatch = /^[-*]\s+(.+)$/.exec(trimmed);
+      if (ulMatch) {
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+        continue;
+      }
+
+      const olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+      if (olMatch) {
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (!inOl) { out.push('<ol>'); inOl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+        continue;
+      }
+
+      closeLists();
+      out.push(`<p>${renderInlineMarkdown(escapeHtml(trimmed))}</p>`);
+    }
+
+    closeLists();
+    return out.join('\n');
+  }
+
+  function renderFollowupsView() {
+    const data = state.followups || { active: [], done: [] };
+    const activeHtml = data.active.length
+      ? data.active
+          .map(item => {
+            const staleBadge =
+              item.staleDays >= 3
+                ? `<span class="stale-pill">已挂 ${item.staleDays} 天</span>`
+                : '';
+            const dateLabel = item.addedDate ? `添加于 ${item.addedDate.slice(5)}` : '';
+            return `
+              <div class="followup-item">
+                <input type="checkbox" class="followup-check" data-fu-toggle="active" data-fu-index="${item.index}" aria-label="标记完成">
+                <div class="followup-main">
+                  <div class="followup-text">${formatEntryHtml(item.text)}</div>
+                  <div class="followup-meta">
+                    <span>${escapeHtml(dateLabel)}</span>
+                    ${staleBadge}
+                  </div>
+                </div>
+                <button type="button" class="entry-action-btn delete followup-del" data-fu-del="active" data-fu-index="${item.index}" title="删除">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+            `;
+          })
+          .join('')
+      : `
+        <div class="empty-state" style="padding: 36px 16px;">
+          <p class="empty-title">暂无待跟进事项</p>
+          <p class="empty-desc">可在上方随手添加，或在 Antigravity 对话里说「复盘今天」自动从日常记录中提炼。</p>
+        </div>
+      `;
+
+    const doneHtml = data.done.length
+      ? `
+        <details class="followup-done-details">
+          <summary>已完成归档（${data.done.length}）</summary>
+          <div class="followup-list">
+            ${data.done
+              .map(item => {
+                const doneMeta = item.doneDate ? `完成于 ${item.doneDate.slice(5)}` : '已完成';
+                return `
+                  <div class="followup-item is-done">
+                    <input type="checkbox" class="followup-check" checked data-fu-toggle="done" data-fu-index="${item.index}" aria-label="恢复为进行中">
+                    <div class="followup-main">
+                      <div class="followup-text">${escapeHtml(item.text)}</div>
+                      <div class="followup-meta"><span>${escapeHtml(doneMeta)}</span></div>
+                    </div>
+                    <button type="button" class="entry-action-btn delete followup-del" data-fu-del="done" data-fu-index="${item.index}" title="删除">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </details>
+      `
+      : '';
+
+    timelineContent.innerHTML = `
+      <div class="followup-panel">
+        <div class="followup-add-bar">
+          <input id="newFollowupInput" type="text" placeholder="随手加一条待跟进事项，回车添加…" autocomplete="off">
+          <button id="addFollowupBtn" type="button" class="primary-btn">添加</button>
+        </div>
+        <div class="followup-list">${activeHtml}</div>
+        ${doneHtml}
+      </div>
+    `;
+
+    const inputEl = $('newFollowupInput');
+    const addBtn = $('addFollowupBtn');
+    if (inputEl && addBtn) {
+      let composing = false;
+      inputEl.addEventListener('compositionstart', () => { composing = true; });
+      inputEl.addEventListener('compositionend', () => { composing = false; });
+      inputEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !composing && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          addFollowupItem(inputEl.value);
+        }
+      });
+      addBtn.addEventListener('click', () => addFollowupItem(inputEl.value));
+    }
+  }
+
+  function renderSummaryView() {
+    const s = state.summary;
+    const weeklies = (s && s.weeklySummaries) || [];
+    const dailyActive = !state.activeWeeklyFile;
+
+    const switcherHtml = weeklies.length
+      ? `
+        <div class="summary-switcher">
+          <button type="button" class="chip-btn${dailyActive ? ' active' : ''}" data-summary-mode="daily">
+            当日复盘（${escapeHtml(state.currentDate)}）
+          </button>
+          ${weeklies
+            .slice(0, 5)
+            .map(
+              w => `
+              <button type="button" class="chip-btn${state.activeWeeklyFile === w.file ? ' active' : ''}" data-weekly-file="${escapeHtml(w.file)}">
+                周报 ${escapeHtml(w.label)}
+              </button>
+            `
+            )
+            .join('')}
+        </div>
+      `
+      : '';
+
+    if (!s || !s.exists || !s.markdown.trim()) {
+      const label = state.currentDate === state.today ? '今天' : state.currentDate;
+      timelineContent.innerHTML = `
+        <div class="summary-panel">
+          ${switcherHtml}
+          <div class="empty-state">
+            <div class="empty-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3Z"/></svg>
+            </div>
+            <p class="empty-title">${escapeHtml(label)}还没有 AI 复盘报告</p>
+            <p class="empty-desc">在 Antigravity 对话中说一句「复盘今天」（或「复盘本周」），会自动读取记录并把复盘同步到这里。</p>
+            <div class="empty-actions">
+              <button type="button" id="summaryRefreshBtn" class="secondary-btn">刷新读取</button>
+              <button type="button" id="summaryCopyAiBtn" class="primary-btn">复制当日记录给 AI</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const refBtn = $('summaryRefreshBtn');
+      const cpBtn = $('summaryCopyAiBtn');
+      if (refBtn) refBtn.addEventListener('click', () => loadSummary(state.currentDate, state.activeWeeklyFile, true));
+      if (cpBtn) cpBtn.addEventListener('click', quickCopyCurrentDayForAi);
+      return;
+    }
+
+    timelineContent.innerHTML = `
+      <div class="summary-panel">
+        ${switcherHtml}
+        <article class="summary-article">${renderMarkdownSafe(s.markdown)}</article>
+      </div>
+    `;
+  }
+
+  async function loadFollowups() {
+    state.followups = await api('/api/followups');
+    renderViewTabs();
+    if (state.activeView === 'followups' && !state.searchMode) {
+      renderFollowupsView();
+    }
+  }
+
+  async function addFollowupItem(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) return;
+    try {
+      const res = await api('/api/followups', {
+        method: 'POST',
+        body: JSON.stringify({ text })
+      });
+      state.followups = res.followups;
+      state.overview = res.overview;
+      onLocalDataMutated();
+      renderViewTabs();
+      renderFollowupsView();
+      const inputEl = $('newFollowupInput');
+      if (inputEl) inputEl.focus();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function toggleFollowupItem(list, index, markDone) {
+    try {
+      const res = await api('/api/followups', {
+        method: 'PUT',
+        body: JSON.stringify({ list, index, done: markDone })
+      });
+      state.followups = res.followups;
+      state.overview = res.overview;
+      onLocalDataMutated();
+      renderViewTabs();
+      renderFollowupsView();
+      showToast(markDone ? '已完成该待跟进项' : '已恢复为进行中');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function deleteFollowupItem(list, index) {
+    try {
+      const res = await api('/api/followups', {
+        method: 'DELETE',
+        body: JSON.stringify({ list, index })
+      });
+      state.followups = res.followups;
+      state.overview = res.overview;
+      onLocalDataMutated();
+      renderViewTabs();
+      renderFollowupsView();
+      showToast('已删除待跟进项');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function loadSummary(dateStr, weeklyFile = '', notify = false) {
+    const query = weeklyFile
+      ? `file=${encodeURIComponent(weeklyFile)}`
+      : `date=${encodeURIComponent(dateStr || state.currentDate)}`;
+    state.summary = await api(`/api/summary?${query}`);
+    renderViewTabs();
+    if (state.activeView === 'summary' && !state.searchMode) {
+      renderSummaryView();
+    }
+    if (notify) {
+      showToast(state.summary.exists ? '已读取最新复盘报告' : '尚未检测到该日期的复盘文件');
+    }
+  }
+
+  async function switchView(view) {
+    state.searchMode = false;
+    state.activeView = view;
+    if (view === 'followups') {
+      await loadFollowups();
+    } else if (view === 'summary') {
+      state.activeWeeklyFile = '';
+      await loadSummary(state.currentDate, '');
+    }
+    renderHeader();
+    renderSidebar();
+    renderTimeline();
+  }
+
   function renderSearchResults() {
     if (!state.searchResults.length) {
       timelineContent.innerHTML = `
@@ -523,6 +891,10 @@
 
     const day = await api(`/api/day?date=${encodeURIComponent(dateStr)}`);
     state.day = day;
+    state.activeWeeklyFile = '';
+    if (state.activeView === 'summary') {
+      await loadSummary(dateStr, '');
+    }
     renderHeader();
     renderSidebar();
     renderTimeline();
@@ -830,8 +1202,13 @@
       if (!state.searchMode && state.currentDate) {
         const day = await api(`/api/day?date=${encodeURIComponent(state.currentDate)}`);
         state.day = day;
-        renderTimeline();
       }
+      if (state.activeView === 'followups') {
+        await loadFollowups();
+      } else if (state.activeView === 'summary') {
+        await loadSummary(state.currentDate, state.activeWeeklyFile);
+      }
+      renderTimeline();
       if (!silent) {
         showToast(`GitHub 同步成功：${res.message}`);
       }
@@ -1063,7 +1440,17 @@
   menuRefreshBtn.addEventListener('click', async () => {
     await refreshOverview();
     await loadDay(state.currentDate);
+    await loadFollowups();
+    if (state.activeView === 'summary') {
+      await loadSummary(state.currentDate, state.activeWeeklyFile);
+    }
     showToast('已从本地文件重新同步');
+  });
+
+  // View tabs switching
+  [tabTimelineBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
+    if (!btn) return;
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
   async function openRecordsFolder() {
@@ -1148,8 +1535,38 @@
     renderTimeline();
   });
 
-  // Timeline interactions (edit, delete, inline tag filter, search jump)
+  // Timeline interactions (edit, delete, inline tag filter, search jump, followups & summary switcher)
   timelineContent.addEventListener('click', e => {
+    const fuToggle = e.target.closest('[data-fu-toggle]');
+    if (fuToggle) {
+      const list = fuToggle.dataset.fuToggle;
+      const idx = Number(fuToggle.dataset.fuIndex);
+      toggleFollowupItem(list, idx, list === 'active');
+      return;
+    }
+
+    const fuDel = e.target.closest('[data-fu-del]');
+    if (fuDel) {
+      const list = fuDel.dataset.fuDel;
+      const idx = Number(fuDel.dataset.fuIndex);
+      deleteFollowupItem(list, idx);
+      return;
+    }
+
+    const summaryDailyBtn = e.target.closest('[data-summary-mode="daily"]');
+    if (summaryDailyBtn) {
+      state.activeWeeklyFile = '';
+      loadSummary(state.currentDate, '');
+      return;
+    }
+
+    const weeklyBtn = e.target.closest('[data-weekly-file]');
+    if (weeklyBtn) {
+      state.activeWeeklyFile = weeklyBtn.dataset.weeklyFile;
+      loadSummary(state.currentDate, state.activeWeeklyFile);
+      return;
+    }
+
     const editBtn = e.target.closest('[data-edit-index]');
     if (editBtn) {
       state.editingIndex = Number(editBtn.dataset.editIndex);

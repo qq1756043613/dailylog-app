@@ -8,6 +8,8 @@ const { spawn, execFile } = require('child_process');
 const APP_DIR = __dirname;
 const ROOT_DIR = path.resolve(APP_DIR, '..');
 const RECORDS_DIR = path.join(ROOT_DIR, 'records');
+const FOLLOWUPS_PATH = path.join(RECORDS_DIR, 'followups.md');
+const SUMMARIES_DIR = path.join(RECORDS_DIR, 'summaries');
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
 const CONFIG_PATH = path.join(ROOT_DIR, 'config.json');
 const PORT = Number(process.env.DAILYLOG_PORT || 37215);
@@ -328,12 +330,18 @@ function getOverview() {
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
 
+  const followups = readFollowups();
+  const staleFollowupCount = followups.active.filter(item => item.staleDays >= 3).length;
+
   return {
     today,
     recordsDir: RECORDS_DIR,
     dates,
     tags,
     recentTags,
+    activeFollowupCount: followups.active.length,
+    staleFollowupCount,
+    summaryDates: listSummaryDates(),
     config: readConfig()
   };
 }
@@ -403,6 +411,224 @@ function buildExport(fromDate, toDate, mode) {
     dayCount: chunks.length,
     entryCount: totalEntries,
     text: rawCombined ? finalText : ''
+  };
+}
+
+// ---------------- Follow-ups & AI Summaries ----------------
+function diffCalendarDays(fromDateStr, toDateStr) {
+  if (!isValidDateStr(fromDateStr) || !isValidDateStr(toDateStr)) return 0;
+  const [y1, m1, d1] = fromDateStr.split('-').map(Number);
+  const [y2, m2, d2] = toDateStr.split('-').map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.max(0, Math.round((t2 - t1) / 86400000));
+}
+
+function parseFollowupsMarkdown(content) {
+  const today = getLocalDateStr();
+  const lines = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const active = [];
+  const done = [];
+  const itemRe = /^- \[([ xX])\]\s+(.+)$/;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const m = itemRe.exec(line);
+    if (!m) continue;
+
+    const isDone = m[1].toLowerCase() === 'x';
+    let body = m[2].trim();
+    let addedDate = '';
+    let doneDate = '';
+
+    // Parse optional trailing metadata: (添加: 2026-12-22) or (添加: 2026-12-20, 完成: 2026-12-22)
+    const metaRe = /\s*[（(]([^()（）]*\d{4}-\d{2}-\d{2}[^()（）]*)[）)]\s*$/;
+    const mm = metaRe.exec(body);
+    if (mm) {
+      const meta = mm[1];
+      const addedM = /(?:添加|added)[:：\s]*(\d{4}-\d{2}-\d{2})/i.exec(meta);
+      const doneM = /(?:完成|done)[:：\s]*(\d{4}-\d{2}-\d{2})/i.exec(meta);
+      if (addedM) addedDate = addedM[1];
+      if (doneM) doneDate = doneM[1];
+      if (!addedDate && !doneDate) {
+        const bareDate = /(\d{4}-\d{2}-\d{2})/.exec(meta);
+        if (bareDate) addedDate = bareDate[1];
+      }
+      body = body.slice(0, mm.index).trim();
+    }
+
+    if (!body) continue;
+
+    if (isDone) {
+      done.push({
+        index: done.length,
+        text: body,
+        addedDate,
+        doneDate
+      });
+    } else {
+      active.push({
+        index: active.length,
+        text: body,
+        addedDate,
+        staleDays: addedDate ? diffCalendarDays(addedDate, today) : 0
+      });
+    }
+  }
+
+  return { active, done };
+}
+
+function serializeFollowupsMarkdown(active, done) {
+  const parts = ['# 待跟进清单', '', '## 进行中'];
+  if (active.length === 0) {
+    parts.push('<!-- 暂无进行中事项 -->');
+  } else {
+    for (const item of active) {
+      const meta = item.addedDate ? ` (添加: ${item.addedDate})` : '';
+      parts.push(`- [ ] ${item.text}${meta}`);
+    }
+  }
+
+  parts.push('', '## 已完成');
+  if (done.length > 0) {
+    // Keep recent 100 completed items so file stays lean and fast
+    for (const item of done.slice(0, 100)) {
+      const metaParts = [];
+      if (item.addedDate) metaParts.push(`添加: ${item.addedDate}`);
+      if (item.doneDate) metaParts.push(`完成: ${item.doneDate}`);
+      const meta = metaParts.length ? ` (${metaParts.join(', ')})` : '';
+      parts.push(`- [x] ${item.text}${meta}`);
+    }
+  }
+
+  return parts.join('\n') + '\n';
+}
+
+function readFollowups() {
+  ensureDirs();
+  if (!fs.existsSync(FOLLOWUPS_PATH)) {
+    return {
+      filePath: FOLLOWUPS_PATH,
+      active: [],
+      done: [],
+      rawMarkdown: ''
+    };
+  }
+  const rawMarkdown = fs.readFileSync(FOLLOWUPS_PATH, 'utf8');
+  const parsed = parseFollowupsMarkdown(rawMarkdown);
+  return {
+    filePath: FOLLOWUPS_PATH,
+    active: parsed.active,
+    done: parsed.done,
+    rawMarkdown
+  };
+}
+
+function saveFollowups(active, done) {
+  ensureDirs();
+  const cleanActive = active
+    .map(item => ({
+      text: String(item.text || '').replace(/\r?\n/g, ' ').trim(),
+      addedDate: isValidDateStr(item.addedDate) ? item.addedDate : getLocalDateStr()
+    }))
+    .filter(item => item.text);
+
+  const cleanDone = done
+    .map(item => ({
+      text: String(item.text || '').replace(/\r?\n/g, ' ').trim(),
+      addedDate: isValidDateStr(item.addedDate) ? item.addedDate : '',
+      doneDate: isValidDateStr(item.doneDate) ? item.doneDate : getLocalDateStr()
+    }))
+    .filter(item => item.text);
+
+  const md = serializeFollowupsMarkdown(cleanActive, cleanDone);
+  atomicWriteFile(FOLLOWUPS_PATH, md);
+  return readFollowups();
+}
+
+function mergeFollowupsLossless(oursMd, theirsMd) {
+  const ours = parseFollowupsMarkdown(oursMd);
+  const theirs = parseFollowupsMarkdown(theirsMd);
+
+  // Union completed items (if completed on either device, keep completed!)
+  const doneMap = new Map();
+  for (const item of [...ours.done, ...theirs.done]) {
+    const key = item.text.toLowerCase();
+    const prev = doneMap.get(key);
+    if (!prev) {
+      doneMap.set(key, { text: item.text, addedDate: item.addedDate, doneDate: item.doneDate });
+    } else {
+      if (item.addedDate && (!prev.addedDate || item.addedDate < prev.addedDate)) prev.addedDate = item.addedDate;
+      if (item.doneDate && (!prev.doneDate || item.doneDate > prev.doneDate)) prev.doneDate = item.doneDate;
+    }
+  }
+
+  // Union remaining active items not already completed
+  const activeMap = new Map();
+  for (const item of [...ours.active, ...theirs.active]) {
+    const key = item.text.toLowerCase();
+    if (doneMap.has(key)) continue;
+    const prev = activeMap.get(key);
+    if (!prev) {
+      activeMap.set(key, { text: item.text, addedDate: item.addedDate });
+    } else if (item.addedDate && (!prev.addedDate || item.addedDate < prev.addedDate)) {
+      prev.addedDate = item.addedDate;
+    }
+  }
+
+  return serializeFollowupsMarkdown(Array.from(activeMap.values()), Array.from(doneMap.values()));
+}
+
+function listSummaryDates() {
+  if (!fs.existsSync(SUMMARIES_DIR)) return [];
+  return fs
+    .readdirSync(SUMMARIES_DIR)
+    .filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
+    .map(f => f.slice(0, 10))
+    .filter(isValidDateStr)
+    .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+}
+
+function listWeeklySummaries() {
+  if (!fs.existsSync(SUMMARIES_DIR)) return [];
+  return fs
+    .readdirSync(SUMMARIES_DIR)
+    .filter(f => /^weekly-\d{4}-W\d{2}\.md$/.test(f))
+    .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+    .map(file => ({
+      file,
+      label: file.replace(/^weekly-/, '').replace(/\.md$/, '')
+    }));
+}
+
+function readSummary(dateStr, explicitFile) {
+  const weeklySummaries = listWeeklySummaries();
+  let fileName = '';
+  if (explicitFile) {
+    if (!/^(?:\d{4}-\d{2}-\d{2}|weekly-\d{4}-W\d{2})\.md$/.test(explicitFile)) {
+      throw new Error('复盘文件名无效');
+    }
+    fileName = explicitFile;
+  } else {
+    const d = dateStr || getLocalDateStr();
+    if (!isValidDateStr(d)) {
+      throw new Error('日期格式无效');
+    }
+    fileName = `${d}.md`;
+  }
+
+  const filePath = path.join(SUMMARIES_DIR, fileName);
+  const exists = fs.existsSync(filePath);
+  const markdown = exists ? fs.readFileSync(filePath, 'utf8') : '';
+  return {
+    file: fileName,
+    date: /^\d{4}-\d{2}-\d{2}\.md$/.test(fileName) ? fileName.slice(0, 10) : '',
+    isWeekly: fileName.startsWith('weekly-'),
+    exists,
+    filePath,
+    markdown,
+    weeklySummaries
   };
 }
 
@@ -548,12 +774,12 @@ async function resolveMergeConflictsLossless() {
   if (files.length === 0) return true;
 
   for (const relFile of files) {
-    const baseName = path.basename(relFile);
+    const normalized = relFile.replace(/\\/g, '/');
     const fullPath = path.join(RECORDS_DIR, relFile);
-    if (/^\d{4}-\d{2}-\d{2}\.md$/.test(baseName)) {
-      const dateStr = baseName.slice(0, 10);
-      const oursRes = await runGit(['show', `:2:${relFile}`]);
-      const theirsRes = await runGit(['show', `:3:${relFile}`]);
+    if (/^\d{4}-\d{2}-\d{2}\.md$/.test(normalized)) {
+      const dateStr = normalized.slice(0, 10);
+      const oursRes = await runGit(['show', `:2:${normalized}`]);
+      const theirsRes = await runGit(['show', `:3:${normalized}`]);
       const oursEntries = oursRes.ok ? parseDayMarkdown(oursRes.stdout) : [];
       const theirsEntries = theirsRes.ok ? parseDayMarkdown(theirsRes.stdout) : [];
       const merged = mergeDayEntriesLossless(oursEntries, theirsEntries);
@@ -563,6 +789,24 @@ async function resolveMergeConflictsLossless() {
       } else {
         await runGit(['rm', '-f', '--', relFile]);
       }
+    } else if (normalized === 'followups.md') {
+      const oursRes = await runGit(['show', ':2:followups.md']);
+      const theirsRes = await runGit(['show', ':3:followups.md']);
+      const mergedMd = mergeFollowupsLossless(
+        oursRes.ok ? oursRes.stdout : '',
+        theirsRes.ok ? theirsRes.stdout : ''
+      );
+      atomicWriteFile(fullPath, mergedMd);
+      await runGit(['add', '--', relFile]);
+    } else if (normalized.startsWith('summaries/')) {
+      // Keep the longer/richer summary version cleanly without conflict markers
+      const oursRes = await runGit(['show', `:2:${normalized}`]);
+      const theirsRes = await runGit(['show', `:3:${normalized}`]);
+      const oursTxt = oursRes.ok ? oursRes.stdout : '';
+      const theirsTxt = theirsRes.ok ? theirsRes.stdout : '';
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      atomicWriteFile(fullPath, theirsTxt.length > oursTxt.length ? theirsTxt : oursTxt);
+      await runGit(['add', '--', relFile]);
     } else {
       await runGit(['checkout', '--ours', '--', relFile]);
       await runGit(['add', '--', relFile]);
@@ -930,6 +1174,93 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const updated = writeConfig(body);
       return sendJson(res, 200, { config: updated });
+    }
+
+    if (pathname === '/api/followups' && req.method === 'GET') {
+      return sendJson(res, 200, readFollowups());
+    }
+
+    if (pathname === '/api/followups' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const text = String(body.text || '').replace(/\r?\n/g, ' ').trim();
+      if (!text) {
+        return sendJson(res, 400, { error: '待跟进内容不能为空' });
+      }
+      const addedDate = isValidDateStr(body.addedDate) ? body.addedDate : getLocalDateStr();
+      const cur = readFollowups();
+      const nextActive = [{ text, addedDate }, ...cur.active];
+      const saved = saveFollowups(nextActive, cur.done);
+      return sendJson(res, 200, { followups: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/followups' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const list = body.list === 'done' ? 'done' : 'active';
+      const index = Number(body.index);
+      const cur = readFollowups();
+      const active = [...cur.active];
+      const done = [...cur.done];
+
+      if (list === 'active') {
+        if (!Number.isInteger(index) || index < 0 || index >= active.length) {
+          return sendJson(res, 404, { error: '未找到该待跟进项' });
+        }
+        const [item] = active.splice(index, 1);
+        const nextText = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : item.text;
+        if (body.done === true) {
+          done.unshift({ text: nextText, addedDate: item.addedDate, doneDate: getLocalDateStr() });
+        } else {
+          active.splice(index, 0, { text: nextText, addedDate: item.addedDate });
+        }
+      } else {
+        if (!Number.isInteger(index) || index < 0 || index >= done.length) {
+          return sendJson(res, 404, { error: '未找到该已完成项' });
+        }
+        const [item] = done.splice(index, 1);
+        const nextText = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : item.text;
+        if (body.done === false) {
+          active.unshift({ text: nextText, addedDate: item.addedDate || getLocalDateStr() });
+        } else {
+          done.splice(index, 0, { text: nextText, addedDate: item.addedDate, doneDate: item.doneDate });
+        }
+      }
+
+      const saved = saveFollowups(active, done);
+      return sendJson(res, 200, { followups: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/followups' && req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const list = body.list === 'done' ? 'done' : 'active';
+      const index = Number(body.index);
+      const cur = readFollowups();
+      const active = [...cur.active];
+      const done = [...cur.done];
+
+      if (list === 'active') {
+        if (!Number.isInteger(index) || index < 0 || index >= active.length) {
+          return sendJson(res, 404, { error: '未找到该待跟进项' });
+        }
+        active.splice(index, 1);
+      } else {
+        if (!Number.isInteger(index) || index < 0 || index >= done.length) {
+          return sendJson(res, 404, { error: '未找到该已完成项' });
+        }
+        done.splice(index, 1);
+      }
+
+      const saved = saveFollowups(active, done);
+      return sendJson(res, 200, { followups: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/summary' && req.method === 'GET') {
+      const date = parsedUrl.searchParams.get('date') || '';
+      const file = parsedUrl.searchParams.get('file') || '';
+      try {
+        return sendJson(res, 200, readSummary(date, file));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
     }
 
     if (pathname === '/api/sync/status' && req.method === 'GET') {

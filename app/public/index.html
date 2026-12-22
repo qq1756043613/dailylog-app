@@ -129,6 +129,21 @@
         </div>
       </header>
 
+      <!-- View Tabs Bar -->
+      <nav class="view-tabs-bar" aria-label="视图切换">
+        <button id="tabTimelineBtn" type="button" class="view-tab active" data-view="timeline">
+          <span>记录</span>
+        </button>
+        <button id="tabFollowupsBtn" type="button" class="view-tab" data-view="followups">
+          <span>待跟进</span>
+          <span id="followupCountBadge" class="tab-badge hidden">0</span>
+        </button>
+        <button id="tabSummaryBtn" type="button" class="view-tab" data-view="summary">
+          <span>AI 复盘</span>
+          <span id="summaryReadyDot" class="tab-dot hidden"></span>
+        </button>
+      </nav>
+
       <!-- Day meta strip / Search banner -->
       <div id="subBanner" class="sub-banner"></div>
 
