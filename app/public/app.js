@@ -19,7 +19,11 @@
     isComposing: false,
     syncStatus: null,
     syncBusy: false,
-    activeView: 'timeline', // 'timeline' | 'followups' | 'summary'
+    activeView: 'timeline', // 'timeline' | 'plan' | 'followups' | 'summary'
+    plan: null,
+    planEditing: false,
+    projects: null,
+    projectsEditing: false,
     followups: null,
     summary: null,
     activeWeeklyFile: ''
@@ -59,10 +63,19 @@
 
   const moreMenuBtn = $('moreMenuBtn');
   const moreMenuDropdown = $('moreMenuDropdown');
+  const menuProjectsBtn = $('menuProjectsBtn');
   const menuSyncSettingsBtn = $('menuSyncSettingsBtn');
   const menuRefreshBtn = $('menuRefreshBtn');
   const menuOpenFolderBtn = $('menuOpenFolderBtn');
   const menuShutdownBtn = $('menuShutdownBtn');
+
+  const projectsModal = $('projectsModal');
+  const closeProjectsModalBtn = $('closeProjectsModalBtn');
+  const cancelProjectsBtn = $('cancelProjectsBtn');
+  const projectsPreview = $('projectsPreview');
+  const projectsEditor = $('projectsEditor');
+  const toggleProjectsEditBtn = $('toggleProjectsEditBtn');
+  const saveProjectsBtn = $('saveProjectsBtn');
 
   const syncModal = $('syncModal');
   const closeSyncModalBtn = $('closeSyncModalBtn');
@@ -79,8 +92,10 @@
 
   const subBanner = $('subBanner');
   const tabTimelineBtn = $('tabTimelineBtn');
+  const tabPlanBtn = $('tabPlanBtn');
   const tabFollowupsBtn = $('tabFollowupsBtn');
   const tabSummaryBtn = $('tabSummaryBtn');
+  const planReadyDot = $('planReadyDot');
   const followupCountBadge = $('followupCountBadge');
   const summaryReadyDot = $('summaryReadyDot');
   const timelineContainer = $('timelineContainer');
@@ -381,6 +396,11 @@
       return;
     }
 
+    if (state.activeView === 'plan') {
+      renderPlanView();
+      return;
+    }
+
     if (state.activeView === 'followups') {
       renderFollowupsView();
       return;
@@ -483,7 +503,7 @@
   }
 
   function renderViewTabs() {
-    [tabTimelineBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
+    [tabTimelineBtn, tabPlanBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
       if (!btn) return;
       btn.classList.toggle('active', !state.searchMode && btn.dataset.view === state.activeView);
     });
@@ -498,6 +518,12 @@
     followupCountBadge.textContent = String(activeCount);
     followupCountBadge.classList.toggle('hidden', activeCount === 0);
     followupCountBadge.classList.toggle('stale', staleCount > 0);
+
+    const planDates = (state.overview && state.overview.planDates) || [];
+    const hasCurrentPlan = planDates.includes(state.currentDate);
+    if (planReadyDot) {
+      planReadyDot.classList.toggle('hidden', !hasCurrentPlan);
+    }
 
     const summaryDates = (state.overview && state.overview.summaryDates) || [];
     const hasCurrentSummary = summaryDates.includes(state.currentDate);
@@ -811,10 +837,264 @@
     }
   }
 
+  function renderInteractivePlanMarkdown(md) {
+    const lines = String(md || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+    let inTaskUl = false;
+
+    const closeLists = () => {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (inOl) { out.push('</ol>'); inOl = false; }
+      if (inTaskUl) { out.push('</ul>'); inTaskUl = false; }
+    };
+
+    lines.forEach((rawLine, lineIdx) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        closeLists();
+        return;
+      }
+
+      if (/^---+$/.test(trimmed)) {
+        closeLists();
+        out.push('<hr>');
+        return;
+      }
+
+      const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+      if (hMatch) {
+        closeLists();
+        const level = hMatch[1].length;
+        out.push(`<h${level}>${renderInlineMarkdown(escapeHtml(hMatch[2]))}</h${level}>`);
+        return;
+      }
+
+      if (trimmed.startsWith('> ')) {
+        closeLists();
+        out.push(`<blockquote>${renderInlineMarkdown(escapeHtml(trimmed.slice(2)))}</blockquote>`);
+        return;
+      }
+
+      const chkMatch = /^[-*]\s+\[([ xX])\]\s+(.+)$/.exec(trimmed);
+      if (chkMatch) {
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inTaskUl) { out.push('<ul class="plan-task-list">'); inTaskUl = true; }
+        const isDone = chkMatch[1].toLowerCase() === 'x';
+        out.push(`
+          <li class="plan-task-item${isDone ? ' is-done' : ''}">
+            <input type="checkbox" class="plan-task-check" data-plan-line="${lineIdx}" ${isDone ? 'checked' : ''} aria-label="勾选完成计划项">
+            <span class="plan-task-text">${renderInlineMarkdown(escapeHtml(chkMatch[2]))}</span>
+          </li>
+        `);
+        return;
+      }
+
+      const ulMatch = /^[-*]\s+(.+)$/.exec(trimmed);
+      if (ulMatch) {
+        if (inTaskUl) { out.push('</ul>'); inTaskUl = false; }
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inUl) { out.push('<ul>'); inUl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+        return;
+      }
+
+      const olMatch = /^\d+\.\s+(.+)$/.exec(trimmed);
+      if (olMatch) {
+        if (inTaskUl) { out.push('</ul>'); inTaskUl = false; }
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (!inOl) { out.push('<ol>'); inOl = true; }
+        out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+        return;
+      }
+
+      closeLists();
+      out.push(`<p>${renderInlineMarkdown(escapeHtml(trimmed))}</p>`);
+    });
+
+    closeLists();
+    return out.join('\n');
+  }
+
+  function renderPlanView() {
+    const p = state.plan;
+    const label = state.currentDate === state.today ? '今天' : state.currentDate;
+
+    if (state.planEditing) {
+      const initialMd = (p && p.markdown) || `# ${state.currentDate} 行动计划\n\n## 核心必做（Top 1~3）\n- [ ] \n\n## 顺手办事池\n- [ ] \n`;
+      timelineContent.innerHTML = `
+        <div class="summary-panel">
+          <div class="plan-toolbar">
+            <span class="muted-count">编辑 ${escapeHtml(state.currentDate)} 行动计划（Markdown）</span>
+            <div class="plan-toolbar-actions">
+              <button type="button" id="openProjectsFromPlanBtn" class="secondary-btn">主线档案</button>
+            </div>
+          </div>
+          <div class="plan-editor-box">
+            <textarea id="planEditorTextarea" class="export-preview" rows="15">${escapeHtml(initialMd)}</textarea>
+            <div class="plan-editor-actions">
+              <button type="button" id="cancelPlanEditBtn" class="secondary-btn">取消</button>
+              <button type="button" id="savePlanEditBtn" class="primary-btn">保存计划</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const projBtn = $('openProjectsFromPlanBtn');
+      const cancelBtn = $('cancelPlanEditBtn');
+      const saveBtn = $('savePlanEditBtn');
+      const ta = $('planEditorTextarea');
+      if (projBtn) projBtn.addEventListener('click', openProjectsModal);
+      if (cancelBtn) cancelBtn.addEventListener('click', () => { state.planEditing = false; renderPlanView(); });
+      if (saveBtn && ta) saveBtn.addEventListener('click', () => savePlanMarkdown(ta.value));
+      return;
+    }
+
+    if (!p || !p.exists || !p.markdown.trim()) {
+      timelineContent.innerHTML = `
+        <div class="summary-panel">
+          <div class="plan-toolbar">
+            <span class="muted-count">${escapeHtml(state.currentDate)} 行动计划</span>
+            <div class="plan-toolbar-actions">
+              <button type="button" id="openProjectsFromPlanBtn" class="secondary-btn">主线档案</button>
+            </div>
+          </div>
+          <div class="empty-state">
+            <div class="empty-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            </div>
+            <p class="empty-title">${escapeHtml(label)}还没有行动计划</p>
+            <p class="empty-desc">在 Antigravity 说一句「安排今天」或「复盘今天」，私人秘书会自动结合你的主线实验与待跟进排好计划并同步到这里。</p>
+            <div class="empty-actions">
+              <button type="button" id="planRefreshBtn" class="secondary-btn">刷新读取</button>
+              <button type="button" id="startManualPlanBtn" class="primary-btn">手动写计划</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const projBtn = $('openProjectsFromPlanBtn');
+      const refBtn = $('planRefreshBtn');
+      const manBtn = $('startManualPlanBtn');
+      if (projBtn) projBtn.addEventListener('click', openProjectsModal);
+      if (refBtn) refBtn.addEventListener('click', () => loadPlan(state.currentDate, true));
+      if (manBtn) manBtn.addEventListener('click', () => { state.planEditing = true; renderPlanView(); });
+      return;
+    }
+
+    const total = p.totalTasks || 0;
+    const done = p.completedTasks || 0;
+    const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+
+    timelineContent.innerHTML = `
+      <div class="summary-panel">
+        <div class="plan-toolbar">
+          <div class="plan-progress-wrap">
+            <span>${total > 0 ? `已完成 ${done} / ${total}` : `${escapeHtml(state.currentDate)} 行动计划`}</span>
+            ${total > 0 ? `<div class="plan-progress-bar"><div class="plan-progress-fill" style="width:${pct}%"></div></div>` : ''}
+          </div>
+          <div class="plan-toolbar-actions">
+            <button type="button" id="openProjectsFromPlanBtn" class="secondary-btn">主线档案</button>
+            <button type="button" id="editPlanBtn" class="secondary-btn">编辑</button>
+          </div>
+        </div>
+        <article class="summary-article">${renderInteractivePlanMarkdown(p.markdown)}</article>
+      </div>
+    `;
+
+    const projBtn = $('openProjectsFromPlanBtn');
+    const editBtn = $('editPlanBtn');
+    if (projBtn) projBtn.addEventListener('click', openProjectsModal);
+    if (editBtn) editBtn.addEventListener('click', () => { state.planEditing = true; renderPlanView(); });
+  }
+
+  async function loadPlan(dateStr, notify = false) {
+    const d = dateStr || state.currentDate;
+    state.plan = await api(`/api/plan?date=${encodeURIComponent(d)}`);
+    renderViewTabs();
+    if (state.activeView === 'plan' && !state.searchMode) {
+      renderPlanView();
+    }
+    if (notify) {
+      showToast(state.plan.exists ? '已读取最新行动计划' : '尚未检测到该日期的计划文件');
+    }
+  }
+
+  async function togglePlanLine(lineIndex, done) {
+    try {
+      const res = await api('/api/plan/toggle', {
+        method: 'PUT',
+        body: JSON.stringify({ date: state.currentDate, lineIndex, done })
+      });
+      state.plan = res.plan;
+      state.overview = res.overview;
+      onLocalDataMutated();
+      renderViewTabs();
+      renderPlanView();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function savePlanMarkdown(markdown) {
+    try {
+      const res = await api('/api/plan', {
+        method: 'PUT',
+        body: JSON.stringify({ date: state.currentDate, markdown })
+      });
+      state.plan = res.plan;
+      state.overview = res.overview;
+      state.planEditing = false;
+      onLocalDataMutated();
+      renderViewTabs();
+      renderPlanView();
+      showToast('行动计划已保存');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderProjectsModalContent() {
+    const data = state.projects || { exists: false, markdown: '', template: '' };
+    const editing = state.projectsEditing;
+    projectsPreview.classList.toggle('hidden', editing);
+    projectsEditor.classList.toggle('hidden', !editing);
+    saveProjectsBtn.classList.toggle('hidden', !editing);
+    toggleProjectsEditBtn.textContent = editing ? '取消编辑' : '编辑档案';
+
+    if (editing) {
+      projectsEditor.value = data.exists && data.markdown ? data.markdown : (data.template || '');
+      projectsEditor.focus();
+    } else if (data.exists && data.markdown.trim()) {
+      projectsPreview.innerHTML = renderMarkdownSafe(data.markdown);
+    } else {
+      projectsPreview.innerHTML = '<p class="empty-desc">尚未建立主线档案。你可以在 Antigravity 里随口交代你的实验主线和 DDL，或者点左下角「编辑档案」先写几条。</p>';
+    }
+  }
+
+  async function openProjectsModal() {
+    try {
+      state.projects = await api('/api/projects');
+      state.projectsEditing = false;
+      renderProjectsModalContent();
+      projectsModal.classList.remove('hidden');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function closeProjectsModal() {
+    projectsModal.classList.add('hidden');
+    state.projectsEditing = false;
+  }
+
   async function switchView(view) {
     state.searchMode = false;
     state.activeView = view;
-    if (view === 'followups') {
+    state.planEditing = false;
+    if (view === 'plan') {
+      await loadPlan(state.currentDate);
+    } else if (view === 'followups') {
       await loadFollowups();
     } else if (view === 'summary') {
       state.activeWeeklyFile = '';
@@ -892,7 +1172,10 @@
     const day = await api(`/api/day?date=${encodeURIComponent(dateStr)}`);
     state.day = day;
     state.activeWeeklyFile = '';
-    if (state.activeView === 'summary') {
+    state.planEditing = false;
+    if (state.activeView === 'plan') {
+      await loadPlan(dateStr);
+    } else if (state.activeView === 'summary') {
       await loadSummary(dateStr, '');
     }
     renderHeader();
@@ -1203,7 +1486,9 @@
         const day = await api(`/api/day?date=${encodeURIComponent(state.currentDate)}`);
         state.day = day;
       }
-      if (state.activeView === 'followups') {
+      if (state.activeView === 'plan') {
+        await loadPlan(state.currentDate);
+      } else if (state.activeView === 'followups') {
         await loadFollowups();
       } else if (state.activeView === 'summary') {
         await loadSummary(state.currentDate, state.activeWeeklyFile);
@@ -1437,18 +1722,47 @@
     moreMenuDropdown.classList.add('hidden');
   });
 
+  menuProjectsBtn.addEventListener('click', openProjectsModal);
+  closeProjectsModalBtn.addEventListener('click', closeProjectsModal);
+  cancelProjectsBtn.addEventListener('click', closeProjectsModal);
+  projectsModal.addEventListener('click', e => {
+    if (e.target === projectsModal) closeProjectsModal();
+  });
+  toggleProjectsEditBtn.addEventListener('click', () => {
+    state.projectsEditing = !state.projectsEditing;
+    renderProjectsModalContent();
+  });
+  saveProjectsBtn.addEventListener('click', async () => {
+    try {
+      const res = await api('/api/projects', {
+        method: 'PUT',
+        body: JSON.stringify({ markdown: projectsEditor.value })
+      });
+      state.projects = res.projects;
+      state.overview = res.overview;
+      state.projectsEditing = false;
+      onLocalDataMutated();
+      renderProjectsModalContent();
+      showToast('主线档案已保存');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
   menuRefreshBtn.addEventListener('click', async () => {
     await refreshOverview();
     await loadDay(state.currentDate);
     await loadFollowups();
-    if (state.activeView === 'summary') {
+    if (state.activeView === 'plan') {
+      await loadPlan(state.currentDate);
+    } else if (state.activeView === 'summary') {
       await loadSummary(state.currentDate, state.activeWeeklyFile);
     }
     showToast('已从本地文件重新同步');
   });
 
   // View tabs switching
-  [tabTimelineBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
+  [tabTimelineBtn, tabPlanBtn, tabFollowupsBtn, tabSummaryBtn].forEach(btn => {
     if (!btn) return;
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
@@ -1535,8 +1849,14 @@
     renderTimeline();
   });
 
-  // Timeline interactions (edit, delete, inline tag filter, search jump, followups & summary switcher)
+  // Timeline interactions (edit, delete, inline tag filter, search jump, plan checkboxes, followups & summary switcher)
   timelineContent.addEventListener('click', e => {
+    const planChk = e.target.closest('[data-plan-line]');
+    if (planChk) {
+      togglePlanLine(Number(planChk.dataset.planLine), Boolean(planChk.checked));
+      return;
+    }
+
     const fuToggle = e.target.closest('[data-fu-toggle]');
     if (fuToggle) {
       const list = fuToggle.dataset.fuToggle;
@@ -1647,6 +1967,8 @@
       closeExportModal();
     } else if (e.key === 'Escape' && !syncModal.classList.contains('hidden')) {
       closeSyncModal();
+    } else if (e.key === 'Escape' && !projectsModal.classList.contains('hidden')) {
+      closeProjectsModal();
     }
   });
 

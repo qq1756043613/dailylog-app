@@ -10,6 +10,8 @@ const ROOT_DIR = path.resolve(APP_DIR, '..');
 const RECORDS_DIR = path.join(ROOT_DIR, 'records');
 const FOLLOWUPS_PATH = path.join(RECORDS_DIR, 'followups.md');
 const SUMMARIES_DIR = path.join(RECORDS_DIR, 'summaries');
+const PLANS_DIR = path.join(RECORDS_DIR, 'plans');
+const PROJECTS_PATH = path.join(RECORDS_DIR, 'projects.md');
 const PUBLIC_DIR = path.join(APP_DIR, 'public');
 const CONFIG_PATH = path.join(ROOT_DIR, 'config.json');
 const PORT = Number(process.env.DAILYLOG_PORT || 37215);
@@ -342,6 +344,8 @@ function getOverview() {
     activeFollowupCount: followups.active.length,
     staleFollowupCount,
     summaryDates: listSummaryDates(),
+    planDates: listPlanDates(),
+    projectsExists: fs.existsSync(PROJECTS_PATH),
     config: readConfig()
   };
 }
@@ -632,6 +636,153 @@ function readSummary(dateStr, explicitFile) {
   };
 }
 
+// ---------------- Daily Plans & Projects Brain ----------------
+const DEFAULT_PROJECTS_TEMPLATE = `# 主线与个人档案（秘书大脑）
+
+## 当前核心主线与实验
+- （告诉 Antigravity 你当前在推的项目、实验或求职主线，秘书会自动维护到这里）
+
+## 硬性截止日期（DDL）
+- （例如：\`2026-12-30\`：提交实验结果报告）
+
+## 个人节奏与偏好
+- **高效时段**：（例如：上午深度思考，下午跑实验/处理沟通）
+- **排程偏好**：每日 Top 1~3 弹性重点 + 顺手办事池
+- **隐私排除关键词**：无
+`;
+
+function listPlanDates() {
+  if (!fs.existsSync(PLANS_DIR)) return [];
+  return fs
+    .readdirSync(PLANS_DIR)
+    .filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
+    .map(f => f.slice(0, 10))
+    .filter(isValidDateStr)
+    .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+}
+
+function getPlanFilePath(dateStr) {
+  return path.join(PLANS_DIR, `${dateStr}.md`);
+}
+
+function analyzePlanMarkdown(md) {
+  const lines = String(md || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  let totalTasks = 0;
+  let completedTasks = 0;
+  for (const line of lines) {
+    const m = /^(\s*[-*]\s+)\[([ xX])\](\s+.*)$/.exec(line);
+    if (m) {
+      totalTasks++;
+      if (m[2].toLowerCase() === 'x') completedTasks++;
+    }
+  }
+  return { totalTasks, completedTasks };
+}
+
+function readPlan(dateStr) {
+  const d = dateStr || getLocalDateStr();
+  if (!isValidDateStr(d)) {
+    throw new Error('日期格式无效');
+  }
+  const filePath = getPlanFilePath(d);
+  const exists = fs.existsSync(filePath);
+  const markdown = exists ? fs.readFileSync(filePath, 'utf8') : '';
+  const stats = analyzePlanMarkdown(markdown);
+  return {
+    date: d,
+    exists,
+    filePath,
+    markdown,
+    totalTasks: stats.totalTasks,
+    completedTasks: stats.completedTasks
+  };
+}
+
+function savePlan(dateStr, markdown) {
+  const d = dateStr || getLocalDateStr();
+  if (!isValidDateStr(d)) {
+    throw new Error('日期格式无效');
+  }
+  fs.mkdirSync(PLANS_DIR, { recursive: true });
+  const clean = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const filePath = getPlanFilePath(d);
+  if (!clean) {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } else {
+    atomicWriteFile(filePath, clean + '\n');
+  }
+  return readPlan(d);
+}
+
+function togglePlanCheckbox(dateStr, lineIndex, done) {
+  const d = dateStr || getLocalDateStr();
+  if (!isValidDateStr(d)) {
+    throw new Error('日期格式无效');
+  }
+  const filePath = getPlanFilePath(d);
+  if (!fs.existsSync(filePath)) {
+    throw new Error('当天还没有行动计划');
+  }
+  const raw = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = raw.split('\n');
+  if (!Number.isInteger(lineIndex) || lineIndex < 0 || lineIndex >= lines.length) {
+    throw new Error('计划行号无效');
+  }
+  const m = /^(\s*[-*]\s+)\[([ xX])\](\s+.*)$/.exec(lines[lineIndex]);
+  if (!m) {
+    throw new Error('该行不是可勾选的计划项');
+  }
+  const nextMark = typeof done === 'boolean' ? (done ? 'x' : ' ') : (m[2].toLowerCase() === 'x' ? ' ' : 'x');
+  lines[lineIndex] = `${m[1]}[${nextMark}]${m[3]}`;
+  atomicWriteFile(filePath, lines.join('\n').replace(/\n*$/, '\n'));
+  return readPlan(d);
+}
+
+function mergePlanMarkdownLossless(oursMd, theirsMd) {
+  const baseMd = theirsMd.length >= oursMd.length ? theirsMd : oursMd;
+  const otherMd = theirsMd.length >= oursMd.length ? oursMd : theirsMd;
+
+  // Collect any tasks checked [x] on the other device so completed tasks stay checked
+  const doneTexts = new Set();
+  for (const line of otherMd.replace(/\r\n/g, '\n').split('\n')) {
+    const m = /^\s*[-*]\s+\[[xX]\]\s+(.+)$/.exec(line);
+    if (m) doneTexts.add(m[1].trim().toLowerCase());
+  }
+
+  const mergedLines = baseMd.replace(/\r\n/g, '\n').split('\n').map(line => {
+    const m = /^(\s*[-*]\s+)\[ \](\s+(.+))$/.exec(line);
+    if (m && doneTexts.has(m[3].trim().toLowerCase())) {
+      return `${m[1]}[x]${m[2]}`;
+    }
+    return line;
+  });
+
+  return mergedLines.join('\n').replace(/\n*$/, '\n');
+}
+
+function readProjects() {
+  ensureDirs();
+  const exists = fs.existsSync(PROJECTS_PATH);
+  const markdown = exists ? fs.readFileSync(PROJECTS_PATH, 'utf8') : '';
+  return {
+    exists,
+    filePath: PROJECTS_PATH,
+    markdown,
+    template: DEFAULT_PROJECTS_TEMPLATE
+  };
+}
+
+function saveProjects(markdown) {
+  ensureDirs();
+  const clean = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!clean) {
+    if (fs.existsSync(PROJECTS_PATH)) fs.unlinkSync(PROJECTS_PATH);
+  } else {
+    atomicWriteFile(PROJECTS_PATH, clean + '\n');
+  }
+  return readProjects();
+}
+
 // ---------------- GitHub Sync Engine ----------------
 let syncInProgress = false;
 
@@ -805,6 +956,23 @@ async function resolveMergeConflictsLossless() {
       const oursTxt = oursRes.ok ? oursRes.stdout : '';
       const theirsTxt = theirsRes.ok ? theirsRes.stdout : '';
       fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      atomicWriteFile(fullPath, theirsTxt.length > oursTxt.length ? theirsTxt : oursTxt);
+      await runGit(['add', '--', relFile]);
+    } else if (normalized.startsWith('plans/')) {
+      const oursRes = await runGit(['show', `:2:${normalized}`]);
+      const theirsRes = await runGit(['show', `:3:${normalized}`]);
+      const mergedPlan = mergePlanMarkdownLossless(
+        oursRes.ok ? oursRes.stdout : '',
+        theirsRes.ok ? theirsRes.stdout : ''
+      );
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      atomicWriteFile(fullPath, mergedPlan);
+      await runGit(['add', '--', relFile]);
+    } else if (normalized === 'projects.md') {
+      const oursRes = await runGit(['show', ':2:projects.md']);
+      const theirsRes = await runGit(['show', ':3:projects.md']);
+      const oursTxt = oursRes.ok ? oursRes.stdout : '';
+      const theirsTxt = theirsRes.ok ? theirsRes.stdout : '';
       atomicWriteFile(fullPath, theirsTxt.length > oursTxt.length ? theirsTxt : oursTxt);
       await runGit(['add', '--', relFile]);
     } else {
@@ -1261,6 +1429,45 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
       }
+    }
+
+    if (pathname === '/api/plan' && req.method === 'GET') {
+      const date = parsedUrl.searchParams.get('date') || getLocalDateStr();
+      try {
+        return sendJson(res, 200, readPlan(date));
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/api/plan/toggle' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      try {
+        const plan = togglePlanCheckbox(body.date, Number(body.lineIndex), body.done);
+        return sendJson(res, 200, { plan, overview: getOverview() });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/api/plan' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      try {
+        const plan = savePlan(body.date, body.markdown);
+        return sendJson(res, 200, { plan, overview: getOverview() });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+
+    if (pathname === '/api/projects' && req.method === 'GET') {
+      return sendJson(res, 200, readProjects());
+    }
+
+    if (pathname === '/api/projects' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const projects = saveProjects(body.markdown);
+      return sendJson(res, 200, { projects, overview: getOverview() });
     }
 
     if (pathname === '/api/sync/status' && req.method === 'GET') {

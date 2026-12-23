@@ -107,6 +107,10 @@
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
             </button>
             <div id="moreMenuDropdown" class="dropdown-menu hidden">
+              <button id="menuProjectsBtn" class="dropdown-item">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                <span>主线与 DDL 档案</span>
+              </button>
               <button id="menuSyncSettingsBtn" class="dropdown-item">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
                 <span>GitHub 同步设置</span>
@@ -134,12 +138,16 @@
         <button id="tabTimelineBtn" type="button" class="view-tab active" data-view="timeline">
           <span>记录</span>
         </button>
+        <button id="tabPlanBtn" type="button" class="view-tab" data-view="plan">
+          <span>计划</span>
+          <span id="planReadyDot" class="tab-dot hidden"></span>
+        </button>
         <button id="tabFollowupsBtn" type="button" class="view-tab" data-view="followups">
           <span>待跟进</span>
           <span id="followupCountBadge" class="tab-badge hidden">0</span>
         </button>
         <button id="tabSummaryBtn" type="button" class="view-tab" data-view="summary">
-          <span>AI 复盘</span>
+          <span>复盘</span>
           <span id="summaryReadyDot" class="tab-dot hidden"></span>
         </button>
       </nav>
@@ -301,6 +309,32 @@
       <div class="modal-footer">
         <button id="cancelSyncBtn" type="button" class="secondary-btn">关闭</button>
         <button id="saveAndSyncBtn" type="button" class="primary-btn">连接并立即同步</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Projects / Secretary Brain Modal -->
+  <div id="projectsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="projectsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="projectsModalTitle">主线与 DDL 档案（秘书大脑）</h2>
+        <button id="closeProjectsModalBtn" class="icon-btn" aria-label="关闭弹窗">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="projects-hint-bar">
+          <span>存在 <code>records/projects.md</code>，复盘或对话交代 DDL 时会自动更新，也可在此微调。</span>
+        </div>
+        <article id="projectsPreview" class="summary-article"></article>
+        <textarea id="projectsEditor" class="export-preview hidden" rows="13" placeholder="在这里维护你的核心主线、实验计划、DDL 与精力偏好…"></textarea>
+      </div>
+
+      <div class="modal-footer">
+        <button id="toggleProjectsEditBtn" type="button" class="secondary-btn">编辑档案</button>
+        <button id="saveProjectsBtn" type="button" class="primary-btn hidden">保存档案</button>
+        <button id="cancelProjectsBtn" type="button" class="secondary-btn">关闭</button>
       </div>
     </div>
   </div>
