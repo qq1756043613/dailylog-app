@@ -1920,3 +1920,335 @@ html[data-theme="dark"] .toast {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+/* Freeform Backfill Mode & Pending Notes */
+.mode-chip {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mode-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.mode-chip.active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #b45309;
+  font-weight: 500;
+}
+
+html[data-theme="dark"] .mode-chip.active {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fbbf24;
+}
+
+.composer-box.free-mode {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.05);
+}
+
+.composer-box.free-mode:focus-within {
+  border-color: #d97706;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+}
+
+html[data-theme="dark"] .composer-box.free-mode {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.pending-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+html[data-theme="dark"] .pending-pill {
+  color: #fbbf24;
+}
+
+.date-pending-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+  margin-left: 4px;
+}
+
+html[data-theme="dark"] .date-pending-badge {
+  color: #fbbf24;
+}
+
+/* Undated ("今日其他") Section */
+.undated-section {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.section-subtle-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  padding: 0 4px;
+}
+
+.undated-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.undated-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  position: relative;
+  transition: background 0.12s ease;
+}
+
+.undated-row:hover {
+  background: var(--bg-subtle);
+}
+
+.undated-bullet {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.undated-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-right: 52px;
+}
+
+.undated-row .entry-actions {
+  top: 4px;
+  right: 6px;
+}
+
+.undated-row:hover .entry-actions,
+.undated-row:focus-within .entry-actions {
+  opacity: 1;
+}
+
+/* Pending Freeform Notes Card */
+.freenotes-card {
+  margin-top: 18px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.05);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+
+html[data-theme="dark"] .freenotes-card {
+  border-color: rgba(251, 191, 36, 0.32);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.freenotes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.freenotes-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #b45309;
+}
+
+html[data-theme="dark"] .freenotes-title-group {
+  color: #fbbf24;
+}
+
+.freenotes-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.freenotes-btn {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.12s ease;
+}
+
+.freenotes-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.freenotes-btn-primary {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+  font-weight: 500;
+}
+
+.freenotes-btn-primary:hover {
+  border-color: #d97706;
+  background: rgba(245, 158, 11, 0.22);
+  color: #78350f;
+}
+
+html[data-theme="dark"] .freenotes-btn-primary {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+}
+
+html[data-theme="dark"] .freenotes-btn-primary:hover {
+  color: #fef3c7;
+}
+
+.freenotes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.freenote-item {
+  background: var(--bg);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  position: relative;
+}
+
+.freenote-meta {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.freenote-text {
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding-right: 52px;
+}
+
+.freenote-item .entry-actions {
+  top: 7px;
+  right: 7px;
+  background: var(--bg);
+}
+
+.freenote-item:hover .entry-actions,
+.freenote-item:focus-within .entry-actions {
+  opacity: 1;
+}
+
+.freenotes-tip {
+  margin-top: 9px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Organize Preview Modal */
+.organize-modal-card {
+  max-width: 580px;
+}
+
+.organize-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.organize-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.organize-time-input {
+  width: 96px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.organize-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 0 9px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.organize-time-input:focus,
+.organize-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.organize-footer {
+  justify-content: space-between;
+}
+
+.organize-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

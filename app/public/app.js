@@ -14,7 +14,11 @@
     searchTag: '',
     searchResults: [],
     editingIndex: null,
+    editingFreeNoteIndex: null,
+    editingUndatedIndex: null,
     customTimeEnabled: false,
+    freeMode: false,
+    organizeDraft: null,
     exportMode: 'ai',
     isComposing: false,
     syncStatus: null,
@@ -101,6 +105,7 @@
   const timelineContainer = $('timelineContainer');
   const timelineContent = $('timelineContent');
   const composerArea = $('composerArea');
+  const composerBox = $('composerBox');
   const quickTagsBar = $('quickTagsBar');
   const entryInput = $('entryInput');
   const submitEntryBtn = $('submitEntryBtn');
@@ -109,6 +114,16 @@
   const customTimeWrap = $('customTimeWrap');
   const customTimeInput = $('customTimeInput');
   const resetTimeBtn = $('resetTimeBtn');
+  const freeModeBtn = $('freeModeBtn');
+  const composerHint = $('composerHint');
+
+  const organizeModal = $('organizeModal');
+  const closeOrganizeModalBtn = $('closeOrganizeModalBtn');
+  const cancelOrganizeBtn = $('cancelOrganizeBtn');
+  const organizeRows = $('organizeRows');
+  const addOrganizeRowBtn = $('addOrganizeRowBtn');
+  const organizeCopyAiBtn = $('organizeCopyAiBtn');
+  const applyOrganizeBtn = $('applyOrganizeBtn');
 
   const exportModal = $('exportModal');
   const closeExportModalBtn = $('closeExportModalBtn');
@@ -321,10 +336,13 @@
           item.date === state.today || item.date === shiftDate(state.today, -1)
             ? `${info.title} · ${item.date.slice(5)}`
             : `${item.date} · ${info.sub}`;
+        const pendingBadge = item.pendingFreeNotes
+          ? `<span class="date-pending-badge" title="${item.pendingFreeNotes} 条待整理补记">待整理 ${item.pendingFreeNotes}</span>`
+          : '';
         return `
           <button type="button" class="date-item${isActive ? ' active' : ''}" data-date="${item.date}">
             <div class="date-item-top">
-              <span class="date-item-label">${escapeHtml(label)}</span>
+              <span class="date-item-label">${escapeHtml(label)}${pendingBadge}</span>
               <span class="date-item-count">${item.count}</span>
             </div>
             <div class="date-item-preview">${escapeHtml(item.preview || '暂无记录')}</div>
@@ -367,12 +385,14 @@
     }
 
     const entries = (state.day && state.day.entries) || [];
-    if (!entries.length) {
+    const undated = (state.day && state.day.undated) || [];
+    const freeNotes = (state.day && state.day.freeNotes) || [];
+    if (!entries.length && !undated.length && !freeNotes.length) {
       subBanner.innerHTML = '';
       return;
     }
 
-    const dayTags = Array.from(new Set(entries.flatMap(e => e.tags || [])));
+    const dayTags = Array.from(new Set([...entries, ...undated, ...freeNotes].flatMap(e => e.tags || [])));
     const tagBtns = dayTags
       .map(t => {
         const active = state.activeDayTag === t ? ' active' : '';
@@ -380,8 +400,16 @@
       })
       .join('');
 
+    const countParts = [];
+    if (entries.length || undated.length) {
+      countParts.push(`共 ${entries.length + undated.length} 条记录`);
+    }
+    if (freeNotes.length) {
+      countParts.push(`<span class="pending-pill">${freeNotes.length} 条待整理补记</span>`);
+    }
+
     subBanner.innerHTML = `
-      <span>共 ${entries.length} 条记录${state.activeDayTag ? `（当前仅看 #${escapeHtml(state.activeDayTag)}）` : ''}</span>
+      <span>${countParts.join(' · ')}${state.activeDayTag ? `（当前仅看 #${escapeHtml(state.activeDayTag)}）` : ''}</span>
       <div class="banner-tags">${tagBtns}</div>
     `;
   }
@@ -412,18 +440,26 @@
     }
 
     const allEntries = (state.day && state.day.entries) || [];
+    const allUndated = (state.day && state.day.undated) || [];
+    const allFreeNotes = (state.day && state.day.freeNotes) || [];
     const entries = state.activeDayTag
       ? allEntries.filter(e => (e.tags || []).includes(state.activeDayTag))
       : allEntries;
+    const undated = state.activeDayTag
+      ? allUndated.filter(u => (u.tags || []).includes(state.activeDayTag))
+      : allUndated;
+    const freeNotes = state.activeDayTag
+      ? allFreeNotes.filter(n => (n.tags || []).includes(state.activeDayTag))
+      : allFreeNotes;
 
-    if (!entries.length) {
+    if (!entries.length && !undated.length && !freeNotes.length) {
       timelineContent.innerHTML = `
         <div class="empty-state">
           <div class="empty-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
           </div>
           <p class="empty-title">${state.currentDate === state.today ? '今天还没有记录' : `${state.currentDate} 没有记录`}</p>
-          <p class="empty-desc">在下方随手写下刚做的事，回车即可自动打上时间戳并保存。</p>
+          <p class="empty-desc">在下方随手写下刚做的事，回车即可自动打上时间戳；事后补记可切换左下角「自由补记」。</p>
         </div>
       `;
       return;
@@ -467,7 +503,110 @@
       })
       .join('');
 
-    timelineContent.innerHTML = `<div class="timeline-list">${html}</div>`;
+    const undatedHtml = undated.length
+      ? `
+        <section class="undated-section">
+          <div class="section-subtle-header">
+            <span>今日其他（未指定时间）</span>
+            <span>${undated.length} 条</span>
+          </div>
+          <div class="undated-list">
+            ${undated
+              .map(item => {
+                if (state.editingUndatedIndex === item.index) {
+                  return `
+                    <div class="entry-row editing" data-undated-index="${item.index}">
+                      <div class="edit-header">
+                        <span class="muted-count">可选：补填时间可转入时间线</span>
+                        <input type="time" class="edit-time-input" id="editUndatedTimeInput" value="">
+                      </div>
+                      <textarea class="edit-textarea" id="editUndatedTextInput">${escapeHtml(item.text)}</textarea>
+                      <div class="edit-actions">
+                        <button type="button" class="secondary-btn" id="cancelUndatedEditBtn">取消</button>
+                        <button type="button" class="primary-btn" id="saveUndatedEditBtn">保存</button>
+                      </div>
+                    </div>
+                  `;
+                }
+                return `
+                  <div class="undated-row" data-undated-index="${item.index}">
+                    <span class="undated-bullet">•</span>
+                    <div class="undated-text">${formatEntryHtml(item.text)}</div>
+                    <div class="entry-actions">
+                      <button type="button" class="entry-action-btn edit" data-edit-undated="${item.index}" title="编辑 / 补填时间">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                      </button>
+                      <button type="button" class="entry-action-btn delete" data-delete-undated="${item.index}" title="删除">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+      `
+      : '';
+
+    const freeNotesHtml = freeNotes.length
+      ? `
+        <section class="freenotes-card">
+          <div class="freenotes-header">
+            <div class="freenotes-title-group">
+              <span>自由补记 · 待整理（${freeNotes.length}）</span>
+            </div>
+            <div class="freenotes-actions">
+              <button type="button" class="freenotes-btn freenotes-btn-primary" id="quickParseFreeNotesBtn" title="用本地规则拆分成时间线条目并预览确认">
+                本地快拆
+              </button>
+              <button type="button" class="freenotes-btn" id="copyFreeNotesAiBtn" title="复制整理提示词给 AI，或在 Antigravity 直接说「整理今天时间线」">
+                复制给 AI 整理
+              </button>
+            </div>
+          </div>
+          <div class="freenotes-list">
+            ${freeNotes
+              .map(note => {
+                if (state.editingFreeNoteIndex === note.index) {
+                  return `
+                    <div class="freenote-item">
+                      <textarea class="edit-textarea" id="editFreeNoteInput">${escapeHtml(note.text)}</textarea>
+                      <div class="edit-actions">
+                        <button type="button" class="secondary-btn" id="cancelFreeNoteEditBtn">取消</button>
+                        <button type="button" class="primary-btn" id="saveFreeNoteEditBtn">保存</button>
+                      </div>
+                    </div>
+                  `;
+                }
+                const meta = note.recordedAt ? `补记于 ${note.recordedAt}` : '自由补记';
+                return `
+                  <div class="freenote-item" data-freenote-index="${note.index}">
+                    <div class="freenote-meta">${escapeHtml(meta)}</div>
+                    <div class="freenote-text">${formatEntryHtml(note.text)}</div>
+                    <div class="entry-actions">
+                      <button type="button" class="entry-action-btn edit" data-edit-freenote="${note.index}" title="编辑补记">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                      </button>
+                      <button type="button" class="entry-action-btn delete" data-delete-freenote="${note.index}" title="删除补记">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+          <div class="freenotes-tip">提示：在 Antigravity 说「整理今天时间线」或「复盘今天」，AI 会自动结合你的对话时间戳把补记归位。</div>
+        </section>
+      `
+      : '';
+
+    timelineContent.innerHTML = `
+      ${entries.length ? `<div class="timeline-list">${html}</div>` : ''}
+      ${undatedHtml}
+      ${freeNotesHtml}
+    `;
 
     if (state.editingIndex !== null) {
       const editTextInput = $('editTextInput');
@@ -499,6 +638,78 @@
           saveEdit(state.editingIndex, editTimeInput.value, editTextInput.value);
         });
       }
+    }
+
+    if (state.editingUndatedIndex !== null) {
+      const editTextInput = $('editUndatedTextInput');
+      const editTimeInput = $('editUndatedTimeInput');
+      const cancelBtn = $('cancelUndatedEditBtn');
+      const saveBtn = $('saveUndatedEditBtn');
+      if (editTextInput) {
+        editTextInput.focus();
+        editTextInput.setSelectionRange(editTextInput.value.length, editTextInput.value.length);
+        editTextInput.addEventListener('keydown', e => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            saveUndatedEdit(state.editingUndatedIndex, editTimeInput.value, editTextInput.value);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            state.editingUndatedIndex = null;
+            renderTimeline();
+          }
+        });
+      }
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', () => {
+          state.editingUndatedIndex = null;
+          renderTimeline();
+        });
+      }
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          saveUndatedEdit(state.editingUndatedIndex, editTimeInput.value, editTextInput.value);
+        });
+      }
+    }
+
+    if (state.editingFreeNoteIndex !== null) {
+      const editInput = $('editFreeNoteInput');
+      const cancelBtn = $('cancelFreeNoteEditBtn');
+      const saveBtn = $('saveFreeNoteEditBtn');
+      if (editInput) {
+        editInput.focus();
+        editInput.setSelectionRange(editInput.value.length, editInput.value.length);
+        editInput.addEventListener('keydown', e => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            saveFreeNoteEdit(state.editingFreeNoteIndex, editInput.value);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            state.editingFreeNoteIndex = null;
+            renderTimeline();
+          }
+        });
+      }
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', () => {
+          state.editingFreeNoteIndex = null;
+          renderTimeline();
+        });
+      }
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          saveFreeNoteEdit(state.editingFreeNoteIndex, editInput.value);
+        });
+      }
+    }
+
+    const quickParseBtn = $('quickParseFreeNotesBtn');
+    if (quickParseBtn) {
+      quickParseBtn.addEventListener('click', openOrganizeModal);
+    }
+    const copyFreeAiBtn = $('copyFreeNotesAiBtn');
+    if (copyFreeAiBtn) {
+      copyFreeAiBtn.addEventListener('click', copyFreeNotesOrganizePrompt);
     }
   }
 
@@ -1165,6 +1376,8 @@
     state.searchMode = false;
     state.searchTag = '';
     state.editingIndex = null;
+    state.editingFreeNoteIndex = null;
+    state.editingUndatedIndex = null;
     state.activeDayTag = '';
     state.currentDate = dateStr;
     globalSearchInput.value = '';
@@ -1192,6 +1405,38 @@
   async function submitNewEntry() {
     const text = entryInput.value.trim();
     if (!text) return;
+
+    if (state.freeMode) {
+      submitEntryBtn.disabled = true;
+      try {
+        const data = await api('/api/day/freenote', {
+          method: 'POST',
+          body: JSON.stringify({
+            date: state.currentDate,
+            text
+          })
+        });
+        state.day = data.day;
+        state.overview = data.overview;
+        state.activeDayTag = '';
+        entryInput.value = '';
+        autoResizeTextarea(entryInput);
+        renderSidebar();
+        renderQuickTags();
+        renderTimeline();
+        onLocalDataMutated();
+        showToast('已暂存到「自由补记」，可点「本地快拆」或交给 AI 整理');
+        requestAnimationFrame(() => {
+          timelineContainer.scrollTop = timelineContainer.scrollHeight;
+        });
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        submitEntryBtn.disabled = false;
+        entryInput.focus();
+      }
+      return;
+    }
 
     const payload = {
       date: state.currentDate,
@@ -1230,6 +1475,212 @@
     } finally {
       submitEntryBtn.disabled = false;
       entryInput.focus();
+    }
+  }
+
+  async function saveFreeNoteEdit(index, text) {
+    const cleanText = text.trim();
+    if (!cleanText) {
+      showToast('补记内容不能为空');
+      return;
+    }
+    try {
+      const data = await api('/api/day/freenote', {
+        method: 'PUT',
+        body: JSON.stringify({ date: state.currentDate, index, text: cleanText })
+      });
+      state.day = data.day;
+      state.overview = data.overview;
+      state.editingFreeNoteIndex = null;
+      renderSidebar();
+      renderQuickTags();
+      renderTimeline();
+      onLocalDataMutated();
+      showToast('已更新自由补记');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function deleteFreeNote(index) {
+    try {
+      const data = await api('/api/day/freenote', {
+        method: 'DELETE',
+        body: JSON.stringify({ date: state.currentDate, index })
+      });
+      state.day = data.day;
+      state.overview = data.overview;
+      state.editingFreeNoteIndex = null;
+      renderSidebar();
+      renderQuickTags();
+      renderTimeline();
+      onLocalDataMutated();
+      showToast('已删除自由补记');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function saveUndatedEdit(index, time, text) {
+    const cleanText = text.trim();
+    if (!cleanText) {
+      showToast('内容不能为空');
+      return;
+    }
+    try {
+      const data = await api('/api/day/undated', {
+        method: 'PUT',
+        body: JSON.stringify({
+          date: state.currentDate,
+          index,
+          time: (time || '').trim(),
+          text: cleanText
+        })
+      });
+      state.day = data.day;
+      state.overview = data.overview;
+      state.editingUndatedIndex = null;
+      renderSidebar();
+      renderQuickTags();
+      renderTimeline();
+      onLocalDataMutated();
+      showToast((time || '').trim() ? '已补填时间并归入时间线' : '已保存修改');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  async function deleteUndated(index) {
+    try {
+      const data = await api('/api/day/undated', {
+        method: 'DELETE',
+        body: JSON.stringify({ date: state.currentDate, index })
+      });
+      state.day = data.day;
+      state.overview = data.overview;
+      state.editingUndatedIndex = null;
+      renderSidebar();
+      renderQuickTags();
+      renderTimeline();
+      onLocalDataMutated();
+      showToast('已删除事项');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderOrganizeRows() {
+    if (!state.organizeDraft) return;
+    const items = state.organizeDraft.items;
+    if (!items.length) {
+      organizeRows.innerHTML = '<div class="muted-hint">暂无条目，点击下方「+ 新增一条」添加。</div>';
+      return;
+    }
+    organizeRows.innerHTML = items
+      .map(
+        (item, idx) => `
+        <div class="organize-row" data-org-idx="${idx}">
+          <input type="time" class="organize-time-input" data-org-time="${idx}" value="${escapeHtml(item.time || '')}" title="留空将归入「今日其他」">
+          <input type="text" class="organize-text-input" data-org-text="${idx}" value="${escapeHtml(item.text || '')}" placeholder="事件内容（可加 #标签）">
+          <button type="button" class="entry-action-btn delete" data-org-del="${idx}" title="移除此条">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  async function openOrganizeModal() {
+    const freeNotes = (state.day && state.day.freeNotes) || [];
+    if (!freeNotes.length) return;
+    try {
+      const noteIndexes = freeNotes.map(n => n.index);
+      const parsed = await api('/api/day/freenote/parse', {
+        method: 'POST',
+        body: JSON.stringify({ date: state.currentDate, noteIndexes })
+      });
+      const items = [
+        ...(parsed.entries || []).map(e => ({ time: e.time || '', text: e.text || '' })),
+        ...(parsed.undated || []).map(u => ({ time: '', text: u.text || '' }))
+      ];
+      if (!items.length) {
+        for (const n of freeNotes) {
+          items.push({ time: '', text: n.text });
+        }
+      }
+      state.organizeDraft = { noteIndexes, items };
+      renderOrganizeRows();
+      organizeModal.classList.remove('hidden');
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function closeOrganizeModal() {
+    organizeModal.classList.add('hidden');
+    state.organizeDraft = null;
+  }
+
+  async function applyOrganizeDraft() {
+    if (!state.organizeDraft) return;
+    const entries = [];
+    const undated = [];
+    for (const item of state.organizeDraft.items) {
+      const txt = String(item.text || '').trim();
+      const t = String(item.time || '').trim();
+      if (!txt) continue;
+      if (t) {
+        entries.push({ time: t, text: txt });
+      } else {
+        undated.push({ text: txt });
+      }
+    }
+    if (!entries.length && !undated.length) {
+      showToast('至少保留一条有效内容');
+      return;
+    }
+    applyOrganizeBtn.disabled = true;
+    try {
+      const data = await api('/api/day/freenote/apply', {
+        method: 'POST',
+        body: JSON.stringify({
+          date: state.currentDate,
+          noteIndexes: state.organizeDraft.noteIndexes,
+          entries,
+          undated
+        })
+      });
+      state.day = data.day;
+      state.overview = data.overview;
+      closeOrganizeModal();
+      renderSidebar();
+      renderQuickTags();
+      renderTimeline();
+      onLocalDataMutated();
+      showToast(`已归入时间线（${entries.length} 条定时${undated.length ? `，${undated.length} 条今日其他` : ''}）`);
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      applyOrganizeBtn.disabled = false;
+    }
+  }
+
+  async function copyFreeNotesOrganizePrompt() {
+    const d = state.currentDate || state.today;
+    const rawMd = (state.day && state.day.rawMarkdown) || '';
+    const prompt = `请帮我把 ${d} 日志中的「自由补记（待整理）」拆解并按时间顺序归入当天时间线（E:\\DailyLog\\records\\${d}.md）：
+- 明确提到时间的按 HH:mm 排入时间线，模糊时间标 *(约)* 并可对照当天对话记录校准
+- 完全记不清时间的放入「## 今日其他」，不要编造假时间戳
+- 归位后清空已整理的自由补记
+
+---
+${rawMd.trim()}`;
+    const ok = await copyText(prompt);
+    if (ok) {
+      showToast('已复制整理指令！也可直接在 Antigravity 说「整理今天时间线」');
+    } else {
+      showToast('复制失败，请稍后重试');
     }
   }
 
@@ -1527,13 +1978,35 @@
   }
 
   function setCustomTimeMode(enabled) {
+    if (enabled && state.freeMode) {
+      setFreeMode(false);
+    }
     state.customTimeEnabled = enabled;
-    timeModeBtn.classList.toggle('hidden', enabled);
+    timeModeBtn.classList.toggle('hidden', enabled || state.freeMode);
     customTimeWrap.classList.toggle('hidden', !enabled);
     if (enabled) {
       customTimeInput.value = localTimeStr();
       customTimeInput.focus();
     }
+  }
+
+  function setFreeMode(enabled) {
+    state.freeMode = Boolean(enabled);
+    if (state.freeMode && state.customTimeEnabled) {
+      state.customTimeEnabled = false;
+      customTimeWrap.classList.add('hidden');
+    }
+    timeModeBtn.classList.toggle('hidden', state.freeMode || state.customTimeEnabled);
+    freeModeBtn.classList.toggle('active', state.freeMode);
+    composerBox.classList.toggle('free-mode', state.freeMode);
+    if (state.freeMode) {
+      entryInput.placeholder = '自由补记：比如“三点改图，四点半开组会，六点吃晚饭”…回车暂存，后续可快拆或交给 AI 归位';
+      composerHint.textContent = 'Enter 暂存补记 · Shift+Enter 换行 · 再点「自由补记」切回自动时间';
+    } else {
+      entryInput.placeholder = '此刻做了什么？回车即记，Shift+Enter 换行，可加 #标签…';
+      composerHint.textContent = 'Enter 记录 · Shift+Enter 换行';
+    }
+    entryInput.focus();
   }
 
   function insertTagIntoInput(tag) {
@@ -1887,9 +2360,47 @@
       return;
     }
 
+    const editFreeBtn = e.target.closest('[data-edit-freenote]');
+    if (editFreeBtn) {
+      state.editingFreeNoteIndex = Number(editFreeBtn.dataset.editFreenote);
+      state.editingIndex = null;
+      state.editingUndatedIndex = null;
+      renderTimeline();
+      return;
+    }
+
+    const delFreeBtn = e.target.closest('[data-delete-freenote]');
+    if (delFreeBtn) {
+      const idx = Number(delFreeBtn.dataset.deleteFreenote);
+      if (confirm('删除这条自由补记？')) {
+        deleteFreeNote(idx);
+      }
+      return;
+    }
+
+    const editUndatedBtn = e.target.closest('[data-edit-undated]');
+    if (editUndatedBtn) {
+      state.editingUndatedIndex = Number(editUndatedBtn.dataset.editUndated);
+      state.editingIndex = null;
+      state.editingFreeNoteIndex = null;
+      renderTimeline();
+      return;
+    }
+
+    const delUndatedBtn = e.target.closest('[data-delete-undated]');
+    if (delUndatedBtn) {
+      const idx = Number(delUndatedBtn.dataset.deleteUndated);
+      if (confirm('删除这条事项？')) {
+        deleteUndated(idx);
+      }
+      return;
+    }
+
     const editBtn = e.target.closest('[data-edit-index]');
     if (editBtn) {
       state.editingIndex = Number(editBtn.dataset.editIndex);
+      state.editingFreeNoteIndex = null;
+      state.editingUndatedIndex = null;
       renderTimeline();
       return;
     }
@@ -1934,6 +2445,42 @@
 
   timeModeBtn.addEventListener('click', () => setCustomTimeMode(true));
   resetTimeBtn.addEventListener('click', () => setCustomTimeMode(false));
+  freeModeBtn.addEventListener('click', () => setFreeMode(!state.freeMode));
+
+  // Organize modal events
+  closeOrganizeModalBtn.addEventListener('click', closeOrganizeModal);
+  cancelOrganizeBtn.addEventListener('click', closeOrganizeModal);
+  organizeModal.addEventListener('click', e => {
+    if (e.target === organizeModal) closeOrganizeModal();
+  });
+  addOrganizeRowBtn.addEventListener('click', () => {
+    if (!state.organizeDraft) return;
+    state.organizeDraft.items.push({ time: '', text: '' });
+    renderOrganizeRows();
+    const inputs = organizeRows.querySelectorAll('.organize-text-input');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  });
+  organizeRows.addEventListener('input', e => {
+    if (!state.organizeDraft) return;
+    const tAttr = e.target.dataset.orgTime;
+    const xAttr = e.target.dataset.orgText;
+    if (tAttr != null) {
+      state.organizeDraft.items[Number(tAttr)].time = e.target.value;
+    } else if (xAttr != null) {
+      state.organizeDraft.items[Number(xAttr)].text = e.target.value;
+    }
+  });
+  organizeRows.addEventListener('click', e => {
+    const delBtn = e.target.closest('[data-org-del]');
+    if (!delBtn || !state.organizeDraft) return;
+    state.organizeDraft.items.splice(Number(delBtn.dataset.orgDel), 1);
+    renderOrganizeRows();
+  });
+  organizeCopyAiBtn.addEventListener('click', () => {
+    copyFreeNotesOrganizePrompt();
+    closeOrganizeModal();
+  });
+  applyOrganizeBtn.addEventListener('click', applyOrganizeDraft);
 
   entryInput.addEventListener('compositionstart', () => {
     state.isComposing = true;
@@ -1958,11 +2505,18 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
       e.preventDefault();
       toggleSidebar();
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (!state.searchMode && state.activeView === 'timeline') {
+        e.preventDefault();
+        setFreeMode(!state.freeMode);
+      }
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       toggleSidebar(true);
       globalSearchInput.focus();
       globalSearchInput.select();
+    } else if (e.key === 'Escape' && !organizeModal.classList.contains('hidden')) {
+      closeOrganizeModal();
     } else if (e.key === 'Escape' && !exportModal.classList.contains('hidden')) {
       closeExportModal();
     } else if (e.key === 'Escape' && !syncModal.classList.contains('hidden')) {

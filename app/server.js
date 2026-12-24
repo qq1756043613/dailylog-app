@@ -158,73 +158,200 @@ function getDayFilePath(dateStr) {
   return path.join(RECORDS_DIR, `${dateStr}.md`);
 }
 
+const FREE_NOTES_HEADING = '## 自由补记（待整理）';
+const UNDATED_HEADING = '## 今日其他';
+const FREE_NOTES_HEADER_RE = /^##\s*(?:自由补记(?:[（(]待整理[）)])?|待整理(?:补记|随记)?)\s*$/;
+const UNDATED_HEADER_RE = /^##\s*(?:今日其他|未定时(?:事项)?|其他事项)\s*$/;
+
 function parseDayMarkdown(content) {
-  const lines = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const lines = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const entries = [];
+  const undated = [];
+  const freeNotes = [];
+
+  let section = 'timeline'; // 'timeline' | 'undated' | 'freenotes'
   let current = null;
 
   const entryStartRe = /^- (?:\*\*)?(\d{1,2}:\d{2})(?::\d{2})?(?:\*\*)?(?:\s+(.*))?$/;
+  const bulletStartRe = /^- (.*)$/;
+  const recordedPrefixRe = /^(?:\*|\_)?[（(](?:(\d{1,2}:\d{2})\s*补记|补记于\s*(\d{1,2}:\d{2}))[）)](?:\*|\_)?\s*(.*)$/;
+
+  const flushCurrent = () => {
+    if (!current) return;
+    const text = current.lines.join('\n').replace(/\n+$/, '');
+    if (current.kind === 'timeline') {
+      entries.push({
+        time: current.time,
+        text,
+        tags: extractTags(text)
+      });
+    } else if (current.kind === 'undated') {
+      if (text.trim()) {
+        undated.push({
+          text,
+          tags: extractTags(text)
+        });
+      }
+    } else if (current.kind === 'freenotes') {
+      if (text.trim()) {
+        freeNotes.push({
+          recordedAt: current.recordedAt || '',
+          text,
+          tags: extractTags(text)
+        });
+      }
+    }
+    current = null;
+  };
 
   for (const line of lines) {
-    const match = entryStartRe.exec(line);
-    if (match) {
-      if (current) {
-        current.text = current.lines.join('\n').replace(/\n+$/, '');
-        delete current.lines;
-        current.tags = extractTags(current.text);
-        entries.push(current);
-      }
-      const [h, m] = match[1].split(':');
-      const time = `${h.padStart(2, '0')}:${m}`;
-      current = {
-        time,
-        lines: [match[2] ?? '']
-      };
+    const trimmed = line.trim();
+    if (FREE_NOTES_HEADER_RE.test(trimmed)) {
+      flushCurrent();
+      section = 'freenotes';
       continue;
+    }
+    if (UNDATED_HEADER_RE.test(trimmed)) {
+      flushCurrent();
+      section = 'undated';
+      continue;
+    }
+    if (line.startsWith('# ')) {
+      flushCurrent();
+      section = 'timeline';
+      continue;
+    }
+
+    if (section === 'timeline') {
+      const match = entryStartRe.exec(line);
+      if (match) {
+        flushCurrent();
+        const [h, m] = match[1].split(':');
+        const time = `${h.padStart(2, '0')}:${m}`;
+        current = {
+          kind: 'timeline',
+          time,
+          lines: [match[2] ?? '']
+        };
+        continue;
+      }
+    } else if (section === 'undated') {
+      const match = bulletStartRe.exec(line);
+      if (match) {
+        flushCurrent();
+        current = {
+          kind: 'undated',
+          lines: [match[1] ?? '']
+        };
+        continue;
+      }
+    } else if (section === 'freenotes') {
+      const match = bulletStartRe.exec(line);
+      if (match) {
+        flushCurrent();
+        const body = match[1] ?? '';
+        const rm = recordedPrefixRe.exec(body);
+        let recordedAt = '';
+        let firstLine = body;
+        if (rm) {
+          const rawT = rm[1] || rm[2] || '';
+          if (rawT) {
+            const [h, m] = rawT.split(':');
+            recordedAt = `${h.padStart(2, '0')}:${m}`;
+          }
+          firstLine = rm[3] ?? '';
+        }
+        current = {
+          kind: 'freenotes',
+          recordedAt,
+          lines: [firstLine]
+        };
+        continue;
+      }
     }
 
     if (current) {
       if (line.startsWith('  ')) {
         current.lines.push(line.slice(2));
-      } else if (line.trim() === '') {
-        // Ignore blank lines separating entries unless next line is indented
+      } else if (trimmed === '') {
         current.lines.push('');
       } else if (!line.startsWith('#')) {
-        // Forgiving fallback for manually edited lines
         current.lines.push(line);
       }
     }
   }
 
-  if (current) {
-    current.text = current.lines.join('\n').replace(/\n+$/, '');
-    delete current.lines;
-    current.tags = extractTags(current.text);
-    entries.push(current);
-  }
+  flushCurrent();
 
-  return entries.map((e, index) => ({
-    index,
-    time: e.time,
-    text: e.text,
-    tags: e.tags
-  }));
+  return {
+    entries: entries.map((e, index) => ({
+      index,
+      time: e.time,
+      text: e.text,
+      tags: e.tags
+    })),
+    undated: undated.map((u, index) => ({
+      index,
+      text: u.text,
+      tags: u.tags
+    })),
+    freeNotes: freeNotes.map((n, index) => ({
+      index,
+      recordedAt: n.recordedAt,
+      text: n.text,
+      tags: n.tags
+    }))
+  };
 }
 
-function serializeDayMarkdown(dateStr, entries) {
-  const header = `# ${dateStr}\n`;
-  if (!entries.length) return header;
+function serializeDayMarkdown(dateStr, entries, freeNotes = [], undated = []) {
+  const sections = [`# ${dateStr}`];
 
-  const bodyLines = entries.map(entry => {
-    const cleanText = String(entry.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '');
-    const parts = cleanText.split('\n');
-    const first = `- **${entry.time}** ${parts[0]}`;
-    if (parts.length === 1) return first;
-    const rest = parts.slice(1).map(l => `  ${l}`).join('\n');
-    return `${first}\n${rest}`;
-  });
+  if (entries.length > 0) {
+    const bodyLines = entries.map(entry => {
+      const cleanText = String(entry.text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '');
+      const parts = cleanText.split('\n');
+      const first = `- **${entry.time}** ${parts[0]}`;
+      if (parts.length === 1) return first;
+      const rest = parts.slice(1).map(l => `  ${l}`).join('\n');
+      return `${first}\n${rest}`;
+    });
+    sections.push(bodyLines.join('\n'));
+  }
 
-  return `${header}\n${bodyLines.join('\n')}\n`;
+  const cleanUndated = (undated || [])
+    .map(u => String(u && u.text != null ? u.text : u || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim())
+    .filter(Boolean);
+
+  if (cleanUndated.length > 0) {
+    const uLines = cleanUndated.map(text => {
+      const parts = text.split('\n');
+      const first = `- ${parts[0]}`;
+      if (parts.length === 1) return first;
+      return `${first}\n${parts.slice(1).map(l => `  ${l}`).join('\n')}`;
+    });
+    sections.push(`${UNDATED_HEADING}\n${uLines.join('\n')}`);
+  }
+
+  const cleanNotes = (freeNotes || [])
+    .map(n => ({
+      recordedAt: n && isValidTimeStr(n.recordedAt) ? n.recordedAt : '',
+      text: String(n && n.text != null ? n.text : n || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+    }))
+    .filter(n => n.text);
+
+  if (cleanNotes.length > 0) {
+    const nLines = cleanNotes.map(note => {
+      const parts = note.text.split('\n');
+      const prefix = note.recordedAt ? `*(${note.recordedAt} 补记)* ` : '';
+      const first = `- ${prefix}${parts[0]}`;
+      if (parts.length === 1) return first;
+      return `${first}\n${parts.slice(1).map(l => `  ${l}`).join('\n')}`;
+    });
+    sections.push(`${FREE_NOTES_HEADING}\n${nLines.join('\n')}`);
+  }
+
+  return `${sections.join('\n\n')}\n`;
 }
 
 function sortEntriesStably(entries) {
@@ -250,24 +377,40 @@ function readDay(dateStr) {
       date: dateStr,
       filePath,
       entries: [],
+      undated: [],
+      freeNotes: [],
       rawMarkdown: `# ${dateStr}\n`
     };
   }
   const rawMarkdown = fs.readFileSync(filePath, 'utf8');
-  const entries = parseDayMarkdown(rawMarkdown);
+  const parsed = parseDayMarkdown(rawMarkdown);
   return {
     date: dateStr,
     filePath,
-    entries,
+    entries: parsed.entries,
+    undated: parsed.undated,
+    freeNotes: parsed.freeNotes,
     rawMarkdown
   };
 }
 
-function saveDay(dateStr, entries) {
+function saveDay(dateStr, entries, freeNotes = [], undated = []) {
   ensureDirs();
   const filePath = getDayFilePath(dateStr);
-  const sorted = sortEntriesStably(entries);
-  if (sorted.length === 0) {
+  const sorted = sortEntriesStably(entries || []);
+  const normUndated = (undated || [])
+    .map(u => String(u && u.text != null ? u.text : u || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim())
+    .filter(Boolean)
+    .map((text, index) => ({ index, text, tags: extractTags(text) }));
+  const normFreeNotes = (freeNotes || [])
+    .map(n => ({
+      recordedAt: n && isValidTimeStr(n.recordedAt) ? n.recordedAt : '',
+      text: String(n && n.text != null ? n.text : n || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
+    }))
+    .filter(n => n.text)
+    .map((n, index) => ({ index, recordedAt: n.recordedAt, text: n.text, tags: extractTags(n.text) }));
+
+  if (sorted.length === 0 && normUndated.length === 0 && normFreeNotes.length === 0) {
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
     }
@@ -275,16 +418,209 @@ function saveDay(dateStr, entries) {
       date: dateStr,
       filePath,
       entries: [],
+      undated: [],
+      freeNotes: [],
       rawMarkdown: `# ${dateStr}\n`
     };
   }
-  const md = serializeDayMarkdown(dateStr, sorted);
+  const md = serializeDayMarkdown(dateStr, sorted, normFreeNotes, normUndated);
   atomicWriteFile(filePath, md);
   return {
     date: dateStr,
     filePath,
     entries: sorted,
+    undated: normUndated,
+    freeNotes: normFreeNotes,
     rawMarkdown: md
+  };
+}
+
+// ---------------- Local Lightweight Freeform Time Parser ----------------
+function parseCnNumber(raw) {
+  if (raw == null || raw === '') return NaN;
+  const s = String(raw).trim();
+  if (/^\d+$/.test(s)) return Number(s);
+  const digitMap = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  if (s === '十') return 10;
+  if (s.includes('十')) {
+    const [left, right] = s.split('十');
+    const tens = left === '' ? 1 : digitMap[left];
+    const ones = right === '' ? 0 : digitMap[right];
+    if (tens == null || ones == null) return NaN;
+    return tens * 10 + ones;
+  }
+  if (s.length === 1 && digitMap[s] != null) return digitMap[s];
+  // Handle two-character digit sequences like "三五" or "零五"
+  let val = 0;
+  for (const ch of s) {
+    if (digitMap[ch] == null) return NaN;
+    val = val * 10 + digitMap[ch];
+  }
+  return val;
+}
+
+function resolveHourWithPeriod(rawHour, periodWord, prevHour) {
+  let h = rawHour;
+  if (Number.isNaN(h) || h < 0 || h > 23) return { hour: NaN, nextPeriod: periodWord || '', guessed: false };
+
+  let nextPeriod = periodWord || '';
+  let guessed = false;
+
+  if (periodWord) {
+    if (/^(?:凌晨|半夜|午夜)$/.test(periodWord)) {
+      if (h === 12) h = 0;
+    } else if (/^(?:早上|早晨|清晨|上午|早)$/.test(periodWord)) {
+      if (h === 12) h = 12;
+    } else if (/^中午$/.test(periodWord)) {
+      if (h >= 1 && h <= 3) h += 12;
+    } else if (/^(?:下午|午后|傍晚|晚上|今晚|夜里|晚)$/.test(periodWord)) {
+      if (h >= 1 && h <= 11) h += 12;
+    }
+    return { hour: h, nextPeriod, guessed: false };
+  }
+
+  // No explicit period word on this clause: infer cleanly from hour & previous clause
+  if (h >= 13 && h <= 23) {
+    return { hour: h, nextPeriod: h >= 18 ? '晚上' : '下午', guessed: false };
+  }
+  if (h === 0 || h === 12) {
+    return { hour: h, nextPeriod: h === 12 ? '中午' : '凌晨', guessed: false };
+  }
+  // If previous clause was afternoon/evening (>= 12) and h+12 keeps chronological flow
+  if (prevHour !== null && prevHour >= 12 && h >= 1 && h <= 11 && h + 12 >= prevHour) {
+    return { hour: h + 12, nextPeriod: h + 12 >= 18 ? '晚上' : '下午', guessed: true };
+  }
+  // Bare 1..6 without "凌晨" almost always means afternoon (13:00..18:00) in daily logs
+  if (h >= 1 && h <= 6) {
+    return { hour: h + 12, nextPeriod: '下午', guessed: true };
+  }
+  // 7..11 defaults to morning
+  return { hour: h, nextPeriod: '上午', guessed: false };
+}
+
+function parseFreeformText(rawText) {
+  const normalized = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (!normalized) return { entries: [], undated: [] };
+
+  const numPat = '(?:2[0-3]|1\\d|0?\\d|二十[一二三]?|十[一二三四五六七八九]?|[一二两兩三四五六七八九零〇])';
+  const periodPat = '(?:凌晨|半夜|午夜|早上|早晨|清晨|上午|中午|下午|午后|傍晚|晚上|今晚|夜里)';
+  const minPat = '(?:半|一刻|三刻|整|(?:[0-5]?\\d|[一二三四五]?十[一二三四五六七八九]?|零[一二三四五六七八九])分?)';
+  const timeTokenSource =
+    `(${periodPat})?\\s*(?:` +
+    `((?:[01]?\\d|2[0-3])[:：]([0-5]\\d))|` +
+    `((${numPat})\\s*[点點时時]\\s*(${minPat})?)` +
+    `)`;
+  const leadingTimeRe = new RegExp(`^(?:(?:大约|大概|约|差不多|快|大概在|在|到)?\\s*)${timeTokenSource}(?:\\s*(?:左右|前后|多|许))?[\\s,，:：、\\-—–]*`);
+  const inlineSplitRe = new RegExp(`(?=(?:(?:^|[，,；;。\\s]|然后|接着|之后|随后|后来|再到)\\s*)(?:大约|大概|约|差不多|在)?\\s*${timeTokenSource})`, 'g');
+  const undatedCueRe = /(?:忘了几点|忘记几点|记不清几点|不记得几点|忘了时间|不知道几点|具体时间忘了)/;
+
+  const entries = [];
+  const undated = [];
+  let prevHour = null;
+  let lastPeriod = '';
+
+  const rawLines = normalized.split('\n').map(l => l.trim()).filter(Boolean);
+
+  for (const line of rawLines) {
+    // Strip leading bullet if user pasted a markdown list
+    const cleanLine = line.replace(/^[-*•]\s+/, '').trim();
+    if (!cleanLine) continue;
+
+    // Split into candidate segments wherever a new time expression starts
+    const rawParts = [];
+    let lastIdx = 0;
+    inlineSplitRe.lastIndex = 0;
+    let m;
+    while ((m = inlineSplitRe.exec(cleanLine)) !== null) {
+      if (m.index > lastIdx) {
+        rawParts.push(cleanLine.slice(lastIdx, m.index));
+      }
+      lastIdx = m.index;
+      // Avoid zero-length infinite loop
+      if (inlineSplitRe.lastIndex === m.index) {
+        inlineSplitRe.lastIndex++;
+      }
+    }
+    if (lastIdx < cleanLine.length) {
+      rawParts.push(cleanLine.slice(lastIdx));
+    }
+
+    const lineEntriesBefore = entries.length;
+
+    for (const segRaw of rawParts) {
+      let seg = segRaw
+        .replace(/^[，,；;。\s]+/, '')
+        .replace(/^(?:然后|接着|之后|随后|后来|再到)\s*/, '')
+        .replace(/[，,；;。\s]+$/, '')
+        .trim();
+      if (!seg) continue;
+
+      const tm = leadingTimeRe.exec(seg);
+      if (tm) {
+        const periodWord = tm[1] || '';
+        let rawHour = NaN;
+        let minute = 0;
+
+        if (tm[2]) {
+          // HH:MM form
+          const hm = tm[2].split(/[:：]/);
+          rawHour = Number(hm[0]);
+          minute = Number(hm[1]);
+        } else if (tm[5]) {
+          // X点(Y分/半/一刻/三刻) form
+          rawHour = parseCnNumber(tm[5]);
+          const minRaw = (tm[6] || '').trim();
+          if (minRaw === '半') minute = 30;
+          else if (minRaw === '一刻') minute = 15;
+          else if (minRaw === '三刻') minute = 45;
+          else if (!minRaw || minRaw === '整') minute = 0;
+          else {
+            const parsedMin = parseCnNumber(minRaw.replace(/分$/, ''));
+            minute = !Number.isNaN(parsedMin) && parsedMin >= 0 && parsedMin <= 59 ? parsedMin : 0;
+          }
+        }
+
+        const resolved = resolveHourWithPeriod(rawHour, periodWord || '', prevHour);
+        const body = seg.slice(tm[0].length).replace(/^[，,；;。\s]+/, '').trim();
+
+        if (!Number.isNaN(resolved.hour) && body) {
+          prevHour = resolved.hour;
+          if (resolved.nextPeriod) lastPeriod = resolved.nextPeriod;
+
+          // Check if the tail of this clause has an explicit undated tail like "，还有取了快递忘了几点"
+          const tailSplit = body.split(/[，,；;。](?=\s*(?:另外|还有|顺便|以及)?[^，,；;。]*(?:忘了几点|忘记几点|记不清几点|不记得几点|忘了时间|不知道几点))/);
+          const mainBody = tailSplit[0].trim();
+          if (mainBody) {
+            entries.push({
+              time: `${pad2(resolved.hour)}:${pad2(minute)}`,
+              text: mainBody,
+              guessed: resolved.guessed
+            });
+          }
+          for (let k = 1; k < tailSplit.length; k++) {
+            const uText = tailSplit[k].replace(/^[，,；;。\s]+/, '').trim();
+            if (uText) undated.push({ text: uText });
+          }
+          continue;
+        }
+      }
+
+      // Segment had no leading time
+      if (undatedCueRe.test(seg) || entries.length === lineEntriesBefore) {
+        undated.push({ text: seg });
+      } else {
+        // Attach as continuation of the previous timed clause on the same line
+        entries[entries.length - 1].text += `，${seg}`;
+      }
+    }
+  }
+
+  return {
+    entries: sortEntriesStably(entries).map(e => ({
+      time: e.time,
+      text: e.text
+    })),
+    undated
   };
 }
 
@@ -308,17 +644,24 @@ function getOverview() {
 
   for (const d of dateStrs) {
     const day = readDay(d);
-    if (day.entries.length === 0) continue;
-    const latestEntry = day.entries[day.entries.length - 1];
-    const previewLine = (latestEntry.text || '').split('\n')[0].slice(0, 40);
+    const totalCount = day.entries.length + day.undated.length + day.freeNotes.length;
+    if (totalCount === 0) continue;
+    const latestText = day.entries.length
+      ? day.entries[day.entries.length - 1].text
+      : (day.freeNotes.length
+          ? `[待整理] ${day.freeNotes[day.freeNotes.length - 1].text}`
+          : day.undated[day.undated.length - 1].text);
+    const previewLine = (latestText || '').split('\n')[0].slice(0, 40);
     dates.push({
       date: d,
-      count: day.entries.length,
+      count: day.entries.length + day.undated.length,
+      pendingFreeNotes: day.freeNotes.length,
       preview: previewLine
     });
 
-    for (let i = day.entries.length - 1; i >= 0; i--) {
-      for (const t of day.entries[i].tags) {
+    const allTaggedItems = [...day.entries, ...day.undated, ...day.freeNotes];
+    for (let i = allTaggedItems.length - 1; i >= 0; i--) {
+      for (const t of allTaggedItems[i].tags) {
         tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
         if (!recentTagSet.has(t) && recentTags.length < 12) {
           recentTagSet.add(t);
@@ -358,8 +701,13 @@ function searchRecords(query, tagFilter) {
 
   for (const d of dateStrs) {
     const day = readDay(d);
-    for (let i = day.entries.length - 1; i >= 0; i--) {
-      const entry = day.entries[i];
+    const searchable = [
+      ...day.entries.map(e => ({ index: e.index, time: e.time, text: e.text, tags: e.tags })),
+      ...day.undated.map(u => ({ index: u.index, time: '其他', text: u.text, tags: u.tags })),
+      ...day.freeNotes.map(n => ({ index: n.index, time: '待整理', text: n.text, tags: n.tags }))
+    ];
+    for (let i = searchable.length - 1; i >= 0; i--) {
+      const entry = searchable[i];
       if (tag && !entry.tags.includes(tag)) continue;
       if (q) {
         const hay = `${d} ${entry.time} ${entry.text}`.toLowerCase();
@@ -387,8 +735,9 @@ function buildExport(fromDate, toDate, mode) {
 
   for (const d of dateStrs) {
     const day = readDay(d);
-    if (day.entries.length === 0) continue;
-    totalEntries += day.entries.length;
+    const dayCount = day.entries.length + day.undated.length + day.freeNotes.length;
+    if (dayCount === 0) continue;
+    totalEntries += dayCount;
     chunks.push(day.rawMarkdown.trim());
   }
 
@@ -901,17 +1250,42 @@ async function getSyncStatus() {
   };
 }
 
-function mergeDayEntriesLossless(oursEntries, theirsEntries) {
-  const combined = [];
-  const seen = new Set();
-  for (const entry of [...oursEntries, ...theirsEntries]) {
+function mergeDayLossless(oursParsed, theirsParsed) {
+  const combinedEntries = [];
+  const seenEntries = new Set();
+  for (const entry of [...(oursParsed.entries || []), ...(theirsParsed.entries || [])]) {
     const key = `${entry.time}\0${entry.text}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      combined.push({ time: entry.time, text: entry.text });
+    if (!seenEntries.has(key)) {
+      seenEntries.add(key);
+      combinedEntries.push({ time: entry.time, text: entry.text });
     }
   }
-  return sortEntriesStably(combined);
+
+  const combinedUndated = [];
+  const seenUndated = new Set();
+  for (const item of [...(oursParsed.undated || []), ...(theirsParsed.undated || [])]) {
+    const key = item.text;
+    if (!seenUndated.has(key)) {
+      seenUndated.add(key);
+      combinedUndated.push({ text: item.text });
+    }
+  }
+
+  const combinedNotes = [];
+  const seenNotes = new Set();
+  for (const note of [...(oursParsed.freeNotes || []), ...(theirsParsed.freeNotes || [])]) {
+    const key = `${note.recordedAt || ''}\0${note.text}`;
+    if (!seenNotes.has(key)) {
+      seenNotes.add(key);
+      combinedNotes.push({ recordedAt: note.recordedAt || '', text: note.text });
+    }
+  }
+
+  return {
+    entries: sortEntriesStably(combinedEntries),
+    undated: combinedUndated,
+    freeNotes: combinedNotes
+  };
 }
 
 async function resolveMergeConflictsLossless() {
@@ -931,11 +1305,11 @@ async function resolveMergeConflictsLossless() {
       const dateStr = normalized.slice(0, 10);
       const oursRes = await runGit(['show', `:2:${normalized}`]);
       const theirsRes = await runGit(['show', `:3:${normalized}`]);
-      const oursEntries = oursRes.ok ? parseDayMarkdown(oursRes.stdout) : [];
-      const theirsEntries = theirsRes.ok ? parseDayMarkdown(theirsRes.stdout) : [];
-      const merged = mergeDayEntriesLossless(oursEntries, theirsEntries);
-      if (merged.length > 0) {
-        atomicWriteFile(fullPath, serializeDayMarkdown(dateStr, merged));
+      const oursParsed = oursRes.ok ? parseDayMarkdown(oursRes.stdout) : { entries: [], undated: [], freeNotes: [] };
+      const theirsParsed = theirsRes.ok ? parseDayMarkdown(theirsRes.stdout) : { entries: [], undated: [], freeNotes: [] };
+      const merged = mergeDayLossless(oursParsed, theirsParsed);
+      if (merged.entries.length > 0 || merged.undated.length > 0 || merged.freeNotes.length > 0) {
+        atomicWriteFile(fullPath, serializeDayMarkdown(dateStr, merged.entries, merged.freeNotes, merged.undated));
         await runGit(['add', '--', relFile]);
       } else {
         await runGit(['rm', '-f', '--', relFile]);
@@ -1273,7 +1647,7 @@ const server = http.createServer(async (req, res) => {
 
       const day = readDay(date);
       const nextEntries = [...day.entries, { time, text }];
-      const saved = saveDay(date, nextEntries);
+      const saved = saveDay(date, nextEntries, day.freeNotes, day.undated);
       return sendJson(res, 200, { day: saved, overview: getOverview() });
     }
 
@@ -1298,7 +1672,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: '未找到要修改的记录' });
       }
       const nextEntries = day.entries.map((e, i) => (i === index ? { time, text } : e));
-      const saved = saveDay(date, nextEntries);
+      const saved = saveDay(date, nextEntries, day.freeNotes, day.undated);
       return sendJson(res, 200, { day: saved, overview: getOverview() });
     }
 
@@ -1314,7 +1688,169 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { error: '未找到要删除的记录' });
       }
       const nextEntries = day.entries.filter((_, i) => i !== index);
-      const saved = saveDay(date, nextEntries);
+      const saved = saveDay(date, nextEntries, day.freeNotes, day.undated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    // Freeform pending notes endpoints
+    if (pathname === '/api/day/freenote' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const date = body.date || getLocalDateStr();
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const text = String(body.text ?? '').replace(/\r\n/g, '\n').trim();
+      if (!text) {
+        return sendJson(res, 400, { error: '补记内容不能为空' });
+      }
+      const recordedAt = body.recordedAt && isValidTimeStr(body.recordedAt) ? body.recordedAt : getLocalTimeStr();
+      const day = readDay(date);
+      const nextNotes = [...day.freeNotes, { recordedAt, text }];
+      const saved = saveDay(date, day.entries, nextNotes, day.undated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/day/freenote' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const date = body.date;
+      const index = Number(body.index);
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const text = String(body.text ?? '').replace(/\r\n/g, '\n').trim();
+      if (!text) {
+        return sendJson(res, 400, { error: '补记内容不能为空' });
+      }
+      const day = readDay(date);
+      if (!Number.isInteger(index) || index < 0 || index >= day.freeNotes.length) {
+        return sendJson(res, 404, { error: '未找到要修改的补记' });
+      }
+      const nextNotes = day.freeNotes.map((n, i) =>
+        i === index ? { recordedAt: n.recordedAt, text } : n
+      );
+      const saved = saveDay(date, day.entries, nextNotes, day.undated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/day/freenote' && req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const date = body.date;
+      const index = Number(body.index);
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const day = readDay(date);
+      if (!Number.isInteger(index) || index < 0 || index >= day.freeNotes.length) {
+        return sendJson(res, 404, { error: '未找到要删除的补记' });
+      }
+      const nextNotes = day.freeNotes.filter((_, i) => i !== index);
+      const saved = saveDay(date, day.entries, nextNotes, day.undated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/day/freenote/parse' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      let sourceText = '';
+      if (typeof body.text === 'string' && body.text.trim()) {
+        sourceText = body.text;
+      } else if (isValidDateStr(body.date)) {
+        const day = readDay(body.date);
+        const indexes = Array.isArray(body.noteIndexes)
+          ? body.noteIndexes.map(Number).filter(i => Number.isInteger(i) && i >= 0 && i < day.freeNotes.length)
+          : day.freeNotes.map((_, i) => i);
+        sourceText = indexes.map(i => day.freeNotes[i].text).join('\n');
+      }
+      const parsed = parseFreeformText(sourceText);
+      return sendJson(res, 200, parsed);
+    }
+
+    if (pathname === '/api/day/freenote/apply' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const date = body.date || getLocalDateStr();
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const newEntries = Array.isArray(body.entries) ? body.entries : [];
+      const newUndated = Array.isArray(body.undated) ? body.undated : [];
+
+      const validEntries = [];
+      for (const item of newEntries) {
+        const t = String(item && item.time ? item.time : '').trim();
+        const txt = String(item && item.text ? item.text : '').replace(/\r\n/g, '\n').trim();
+        if (!txt) continue;
+        if (!isValidTimeStr(t)) {
+          return sendJson(res, 400, { error: `时间格式无效：${t || '(空)'}，应为 HH:mm` });
+        }
+        validEntries.push({ time: t, text: txt });
+      }
+
+      const validUndated = [];
+      for (const item of newUndated) {
+        const txt = String(item && item.text != null ? item.text : item || '').replace(/\r\n/g, '\n').trim();
+        if (txt) validUndated.push({ text: txt });
+      }
+
+      if (validEntries.length === 0 && validUndated.length === 0) {
+        return sendJson(res, 400, { error: '至少保留一条有效记录后再应用' });
+      }
+
+      const day = readDay(date);
+      const removeSet = new Set(
+        Array.isArray(body.noteIndexes)
+          ? body.noteIndexes.map(Number).filter(i => Number.isInteger(i))
+          : day.freeNotes.map((_, i) => i)
+      );
+      const remainingNotes = day.freeNotes.filter((_, i) => !removeSet.has(i));
+      const nextEntries = [...day.entries, ...validEntries];
+      const nextUndated = [...day.undated, ...validUndated];
+      const saved = saveDay(date, nextEntries, remainingNotes, nextUndated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    // Undated ("今日其他") endpoints
+    if (pathname === '/api/day/undated' && req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const date = body.date;
+      const index = Number(body.index);
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const text = String(body.text ?? '').replace(/\r\n/g, '\n').trim();
+      if (!text) {
+        return sendJson(res, 400, { error: '内容不能为空' });
+      }
+      const day = readDay(date);
+      if (!Number.isInteger(index) || index < 0 || index >= day.undated.length) {
+        return sendJson(res, 404, { error: '未找到要修改的事项' });
+      }
+      const promoteTime = String(body.time ?? '').trim();
+      if (promoteTime) {
+        if (!isValidTimeStr(promoteTime)) {
+          return sendJson(res, 400, { error: '时间格式无效，应为 HH:mm' });
+        }
+        const nextUndated = day.undated.filter((_, i) => i !== index);
+        const nextEntries = [...day.entries, { time: promoteTime, text }];
+        const saved = saveDay(date, nextEntries, day.freeNotes, nextUndated);
+        return sendJson(res, 200, { day: saved, overview: getOverview() });
+      }
+      const nextUndated = day.undated.map((u, i) => (i === index ? { text } : u));
+      const saved = saveDay(date, day.entries, day.freeNotes, nextUndated);
+      return sendJson(res, 200, { day: saved, overview: getOverview() });
+    }
+
+    if (pathname === '/api/day/undated' && req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const date = body.date;
+      const index = Number(body.index);
+      if (!isValidDateStr(date)) {
+        return sendJson(res, 400, { error: '日期格式无效' });
+      }
+      const day = readDay(date);
+      if (!Number.isInteger(index) || index < 0 || index >= day.undated.length) {
+        return sendJson(res, 404, { error: '未找到要删除的事项' });
+      }
+      const nextUndated = day.undated.filter((_, i) => i !== index);
+      const saved = saveDay(date, day.entries, day.freeNotes, nextUndated);
       return sendJson(res, 200, { day: saved, overview: getOverview() });
     }
 
